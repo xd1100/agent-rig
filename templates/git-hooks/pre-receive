@@ -1,0 +1,33 @@
+#!/bin/sh
+set -e
+
+ZERO="0000000000000000000000000000000000000000"
+
+while read oldrev newrev refname; do
+    if [ "$newrev" = "$ZERO" ]; then
+        echo "[agent-rig pre-receive] Deleting shared branch/ref '$refname' is forbidden." >&2
+        exit 1
+    fi
+
+    if [ "$oldrev" != "$ZERO" ]; then
+        if ! git merge-base --is-ancestor "$oldrev" "$newrev"; then
+            echo "[agent-rig pre-receive] Non-fast-forward force push on '$refname' is forbidden." >&2
+            exit 1
+        fi
+    fi
+
+    if [ "$refname" = "refs/heads/main" ] || [ "$refname" = "refs/heads/master" ]; then
+        if [ "$oldrev" != "$ZERO" ]; then
+            for c in $(git rev-list --first-parent "$oldrev..$newrev"); do
+                parents_line=$(git rev-list --parents -n 1 "$c")
+                set -- $parents_line
+                if [ "$#" -lt 3 ]; then
+                    echo "[agent-rig pre-receive] Direct single-parent commit ($c) on main is forbidden!" >&2
+                    echo "  -> Merge feature branches using: git merge --no-ff <agent>/<topic>" >&2
+                    exit 1
+                fi
+            done
+        fi
+    fi
+done
+exit 0

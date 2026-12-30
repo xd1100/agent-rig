@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+REPO_ROOT=$(git rev-parse --show-toplevel)
+SCANNER="$REPO_ROOT/packages/privacy-guard/scan.mjs"
+
+if [ ! -f "$SCANNER" ]; then
+  echo "[agent-rig pre-commit] ERROR: scanner not found at $SCANNER" >&2
+  exit 1
+fi
+
+node "$SCANNER" --staged --root "$REPO_ROOT"

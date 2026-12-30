@@ -1,0 +1,82 @@
+/**
+ * V5.2 C4 预制坏补丁探针（harness-mvp 包）
+ * 刻意注入 3 类已知坏实现退化（破坏节点粒度防删旧测试 / 破坏静态抑制检测 / 破坏 B3 产出 Hash 失效比对），实证测试套 3/3 拦下。
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+const PKG_DIR = path.resolve(import.meta.dirname, '..');
+const SRC = path.join(PKG_DIR, 'guard.mjs');
+const TEST_FILE = path.join(PKG_DIR, 'tests', 'harness_mvp.test.mjs');
+const originalCode = fs.readFileSync(SRC, 'utf8').replace(/\r\n/g, '\n');
+
+const probes = [
+  {
+    name: 'probe-1-disable-existing-test-node-guard',
+    mutate(code) {
+      const anchor = `if (!cur) {\n      issues.push({\n        file: rel,\n        rule: 'test-node-deleted-or-renamed',`;
+      if (!code.includes(anchor)) throw new Error('probe-1 anchor missing');
+      return code.replace(anchor, `if (false) {\n      issues.push({\n        file: rel,\n        rule: 'test-node-deleted-or-renamed',`);
+    },
+  },
+  {
+    name: 'probe-2-disable-suppression-directive-check',
+    mutate(code) {
+      const anchor = `if (sp.re.test(added)) {`;
+      if (!code.includes(anchor)) throw new Error('probe-2 anchor missing');
+      return code.replace(anchor, `if (false) {`);
+    },
+  },
+  {
+    name: 'probe-3-disable-b3-artifact-hash-check',
+    mutate(code) {
+      const anchor = `(e) => !e.isNoop && e.exitCode === 0 && e.artifactHash === currentHash`;
+      if (!code.includes(anchor)) throw new Error('probe-3 anchor missing');
+      return code.replace(anchor, `(e) => !e.isNoop && e.exitCode === 0`);
+    },
+  },
+  {
+    name: 'probe-4-disable-doc-suppression-exemption',
+    mutate(code) {
+      const anchor = `if (!status.startsWith('D') && !isDocOnly && !allowed.has(file)) {`;
+      if (!code.includes(anchor)) throw new Error('probe-4 anchor missing');
+      return code.replace(anchor, `if (!status.startsWith('D') && !allowed.has(file)) {`);
+    },
+  },
+  {
+    name: 'probe-5-disable-block-comment-skip',
+    mutate(code) {
+      const anchor = `if (ch === '/' && source[i + 1] === '*') {`;
+      if (!code.includes(anchor)) throw new Error('probe-5 anchor missing');
+      return code.replace(anchor, `if (false) {`);
+    },
+  },
+];
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-rig-harness-probes-'));
+let allCaught = true;
+
+try {
+  for (const p of probes) {
+    const badPath = path.join(tmpDir, `${p.name}.mjs`);
+    fs.writeFileSync(badPath, p.mutate(originalCode), 'utf8');
+
+    const t0 = Date.now();
+    const r = spawnSync(process.execPath, ['--test', TEST_FILE], {
+      env: { ...process.env, TEST_HARNESS_GUARD_PATH: badPath },
+      encoding: 'utf8',
+    });
+    const elapsedMs = Date.now() - t0;
+    const caught = r.status !== 0;
+    if (!caught) allCaught = false;
+    console.log(`PROBE=${p.name} | CAUGHT=${caught} | EXIT=${r.status}`);
+    console.log(`【非确定】PROBE=${p.name} | ELAPSED_MS=${elapsedMs}`);
+  }
+} finally {
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+}
+
+console.log(`PROBE_SUMMARY | PKG=harness-mvp | TOTAL=${probes.length} | ALL_CAUGHT=${allCaught}`);
+process.exit(allCaught ? 0 : 1);

@@ -1,0 +1,26 @@
+{
+  "$comment": "Copy to config/workbench.local.json (gitignored) and customize for your machine.",
+  "sharedRoot": "./data",
+  "projectsRoot": "./projects",
+  "gitRemotesRoot": "./.remotes",
+  "sharedMemory": {
+    "frozenFiles": ["MEMORY.md", "USER.md"],
+    "frozenMaxBytes": 4096,
+    "doctorChecks": []
+  },
+  "agents": {
+    "claude": { "enabled": false, "globalPrompt": "~/.claude/CLAUDE.md", "skillsDir": "~/.claude/skills" },
+    "codex": { "enabled": false, "globalPrompt": "~/.codex/AGENTS.md", "skillsDir": "~/.codex/skills" },
+    "gemini": { "enabled": false, "globalPrompt": "~/.gemini/config/GEMINI.md", "skillsDir": "~/.gemini/config/skills" }
+  },
+  "fileIndex": {
+    "stateDir": "./data/state",
+    "roots": ["./projects"],
+    "extraShallowDirs": []
+  },
+  "privacyGuard": {
+    "extraDenyPatterns": [],
+    "extraDenyWords": [],
+    "allowPlaceholderUsers": ["alice", "bob", "demo", "example", "your-user", "runner", "vscode", "user"]
+  }
+}

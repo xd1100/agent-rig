@@ -1,0 +1,48 @@
+name: agent-rig CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: ["20", "24"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js ${{ matrix.node }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Full privacy & hardcode guard scan
+        run: npm run guard:all
+
+      - name: Run unit, local hook & eval tests
+        run: npm test
+
+      - name: Run full Git bare-remote transport E2E tests
+        run: npm run test:transport
+
+      - name: Run fault-injection probes (anti-tautology check)
+        run: npm run probes
+
+      - name: Run offline zero-injection eval smoke (G0 vs G1 vs G3)
+        run: npm run eval:smoke
+
+      - name: Run Layer 2 harness audit-diff (PR base)
+        if: github.event_name == 'pull_request'
+        run: node packages/harness-mvp/guard.mjs audit-diff --base origin/${{ github.base_ref }}
+
+      - name: Smoke check Layer 2 harness audit-diff
+        if: github.event_name != 'pull_request'
+        run: npm run harness:audit

@@ -1,0 +1,26 @@
+{
+  "name": "agent-rig",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Cross-agent empirical engineering rig: 3-layer prompt/spec governance, deterministic pre-commit/CI guards, zero-injection ablation evals, and optional collaboration extensions.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "agent-rig": "./bin/agent-rig.mjs"
+  },
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "scripts": {
+    "hooks:install": "node packages/privacy-guard/install-hooks.mjs",
+    "hooks:install:collab": "node packages/privacy-guard/install-hooks.mjs --with-collab",
+    "guard:all": "node packages/privacy-guard/scan.mjs --all",
+    "guard:staged": "node packages/privacy-guard/scan.mjs --staged",
+    "harness:audit": "node packages/harness-mvp/guard.mjs audit-diff",
+    "eval:smoke": "node evals/runner.mjs --adapter mock --arms G0,G1,G3 --tasks all --ephemeral",
+    "test": "node --test bin/tests/cli.test.mjs packages/privacy-guard/tests/privacy_guard.test.mjs packages/shared-memory/tests/shared_memory.test.mjs packages/git-collab/tests/git_collab.test.mjs packages/harness-mvp/tests/harness_mvp.test.mjs packages/prompt-sync/tests/prompt_sync.test.mjs extras/windows/tests/windows_extras.test.mjs evals/tests/eval_runner.test.mjs",
+    "test:transport": "node --test packages/git-collab/tests/git_collab_transport.test.mjs",
+    "probes": "node packages/privacy-guard/tests/verify_probes.mjs && node packages/shared-memory/tests/verify_probes.mjs && node packages/git-collab/tests/verify_probes.mjs && node packages/harness-mvp/tests/verify_probes.mjs && node packages/prompt-sync/tests/verify_probes.mjs && node extras/windows/tests/verify_probes.mjs && node evals/tests/verify_probes.mjs",
+    "verify": "npm run guard:all && npm test && npm run probes && npm run eval:smoke"
+  }
+}

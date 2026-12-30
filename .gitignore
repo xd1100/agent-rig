@@ -1,0 +1,38 @@
+# Local personal configs & private deny-lists (NEVER commit)
+*.local.json
+config/*.local.*
+.env
+.env.*
+!.env.example
+!.env.sample
+.credentials*
+*.pem
+*.key
+id_rsa
+id_ed25519
+
+# Runtime & local state
+data/
+state/
+memory/
+inbox/
+knowledge/
+backup/
+eval-out/
+file-index.tsv
+journal.jsonl
+_quarantine/
+
+# Build / deps / OS noise
+node_modules/
+__pycache__/
+*.pyc
+dist/
+build/
+coverage/
+*.log
+*.tmp
+*.bak
+~$*
+.DS_Store
+Thumbs.db
