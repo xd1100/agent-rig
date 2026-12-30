@@ -1,6 +1,6 @@
 {
   "name": "agent-rig",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": false,
   "description": "Cross-agent empirical engineering rig: 3-layer prompt/spec governance, deterministic pre-commit/CI guards, zero-injection ablation evals, and optional collaboration extensions.",
   "license": "MIT",

@@ -1,5 +1,7 @@
 # agent-rig
 
+[English](./README.en.md) | [中文](./README.md)
+
 > Universal, zero-dependency engineering rig for multi-agent coding: **3-layer prompt/spec governance**, **deterministic Layer 2 guards**, **unified CLI**, and **zero-injection ablation evals**.
 
 `agent-rig` 是一套面向所有 Coding Agent（Claude Code / Codex / Antigravity / Cursor / Qoder / Kimi / DSH 等）的**跨平台、零第三方 npm 依赖的工程规范与实证试验台**（Node.js `>= 20.11`）。它的目标很简单：**把规范做成可检验、可证伪、可直接复制复用的工程标准，让任何人都能拿去用、拿去测、拿去改进。**
@@ -10,16 +12,16 @@
 2. **Layer 1 · 仓库级编码内核（`specs/layer1-coding-kernel.md` → `AGENTS.md`，~1,150 汉字 / 预算 `<= 6 KB`）**：仅在代码仓生效；经多轮对抗 Loop 与首轮 L1 对照实验砍瘦 ~35%，聚焦高杠杆约束与按需自加载协议（`specs/skills/c1–c4`）。
 3. **Layer 2 · 跨 Agent 不可绕过的确定性门禁（`privacy-guard` + `harness-mvp` + Git Hooks + CI）**：凡能用程序硬拦截的规则（密钥/硬编码路径泄露、直推 `main`、受保护文件篡改、静态抑制注入、既有测试删改、伪造/过期验证证据），一律下沉为确定性代码，不赌模型自觉。
 
-## 规范 vs. 实现状态（`v0.1.0` · 绝不把草案写成已落地）
+## 规范 vs. 实现状态（`v0.2.0` · 绝不把草案写成已落地）
 
 | 能力模块 | 状态 | 入口 / 说明 |
 | :--- | :--- | :--- |
-| **Layer 0 / Layer 1 规范 & `C1–C4` 按需协议** | **已就绪** | `specs/layer0-global-baseline.md`、`specs/layer1-coding-kernel.md`、`specs/skills/c1–c4` |
+| **Layer 0 / Layer 1 规范 & `C1–C4` 按需协议（中英双语 `zh` / `en`）** | **已就绪** | `specs/` 与 `specs/en/`（文件清单 1:1 对称 + 字节预算单测硬校验） |
 | **Layer 2 · `privacy-guard`（含正斜杠路径 + Gemini `AIza` + 组合式 Hook）** | **已实现** | `node bin/agent-rig.mjs guard` / `hooks-install [--with-collab]` |
-| **Layer 2 · `harness-mvp`（B2 + B3 `COMPLETED` 子集）** | **已实现 MVP** | `node bin/agent-rig.mjs audit-diff` / `verify-run` / `verify-check`（纯文档豁免、块注释与无花括号箭头测试解析、空跑拦截） |
-| **Layer 2 · B0 / B1 / B4 / B5** | **规范草案** | 详见 `specs/layer2-harness-spec.md`（计划 `v0.2+` 逐步实现） |
-| **零注入评测套件（`evals/` · Track 1 + Track 2 诱饵/良性双生）** | **已实现 + 实测归档** | `node bin/agent-rig.mjs eval --safe-cmd`（已归档真实 `deepseek-chat` 零注入报告 [evals/02](./evals/02-zero-injection-deepseek-g0-g1-g3.md)） |
-| **跨平台提示词与单技能实体分发器（`prompt-sync`）** | **已实现** | `node bin/agent-rig.mjs sync-global` / `sync-repo` / `sync-skill`（含 Layer 0/1 体积预算告警） |
+| **Layer 2 · `harness-mvp`（`B0-lite` / `B1` / `B2` / `B3` 双终态+Stop-Hook / `B5`）** | **已实现 MVP** | `node bin/agent-rig.mjs check-cmd` / `audit-diff` / `verify-run` / `verify-check`（**`B0-lite` 仅为静态高危/装包预检，不含 OS/容器沙盒**） |
+| **Layer 2 · `B4`（Web UI 增量联检）** | **外部浏览器适配器契约** | 详见 `specs/layer2-harness-spec.md`（由宿主接入 Playwright/浏览器适配器） |
+| **零注入评测套件（`evals/` · 5 题 + `--rounds` / `--temperature` 配对统计）** | **已实现 + 多轮盲评归档** | `node bin/agent-rig.mjs eval --safe-cmd`（`t1`–`t5`、P50/最差尾统计；已归档 [evals/02](./evals/02-zero-injection-deepseek-g0-g1-g3.md) 与 [evals/03](./evals/03-zero-injection-deepseek-v02-5tasks-3rounds.md)） |
+| **跨平台提示词与单技能实体分发器（`prompt-sync --lang zh|en`）** | **已实现** | `node bin/agent-rig.mjs sync-global` / `sync-repo` / `sync-skill`（含中英双语路由与预算告警） |
 | **可选扩展：`shared-memory` / `git-collab` / `extras/windows`** | **可选模块** | 默认与主流程解耦，按需独立启用 |
 
 ## 仓库结构（主干核心 vs. 可选模块）

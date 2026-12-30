@@ -129,3 +129,48 @@ test('prompt-sync: sync-repo writes AGENTS.md with SHA-256 verification and sync
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('prompt-sync: --lang en routes Layer 0/1 and English skills cleanly with exact zh/en symmetry & byte budgets', () => {
+  const repoRoot = path.resolve(PKG_DIR, '..', '..');
+  const zhSkills = fs.readdirSync(path.join(repoRoot, 'specs', 'skills')).filter((f) => f.endsWith('.md')).sort();
+  const enSkills = fs.readdirSync(path.join(repoRoot, 'specs', 'en', 'skills')).filter((f) => f.endsWith('.md')).sort();
+  assert.deepEqual(enSkills, zhSkills, 'specs/en/skills/ must have exact 1:1 filename parity with specs/skills/');
+
+  const enLayer0Bytes = fs.statSync(path.join(repoRoot, 'specs', 'en', 'layer0-global-baseline.md')).size;
+  const enLayer1Bytes = fs.statSync(path.join(repoRoot, 'specs', 'en', 'layer1-coding-kernel.md')).size;
+  assert.ok(enLayer0Bytes <= 2600, `EN Layer 0 exceeds 2600 B (${enLayer0Bytes})`);
+  assert.ok(enLayer1Bytes <= 6000, `EN Layer 1 exceeds 6000 B (${enLayer1Bytes})`);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-rig-psync-en-'));
+  try {
+    const outGlobal = path.join(tmp, 'CLAUDE.md');
+    const cfgPath = path.join(tmp, 'cfg.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({ agents: { claude: { enabled: true, globalPrompt: outGlobal } } }), 'utf8');
+
+    const gRes = runSync(['sync-global', '--config', cfgPath, '--lang', 'en', '--rig-root', '/opt/agent-rig', '--json']);
+    assert.equal(gRes.status, 0, gRes.stderr);
+    const gData = JSON.parse(gRes.stdout);
+    assert.equal(gData.lang, 'en');
+    assert.equal(gData.budgetWarning, null);
+    const gBody = fs.readFileSync(outGlobal, 'utf8');
+    assert.match(gBody, /\/opt\/agent-rig\/specs\/en\/layer1-coding-kernel\.md/);
+    assert.doesNotMatch(gBody, /<AGENT_RIG_ROOT>/);
+
+    const repoDir = path.join(tmp, 'en-repo');
+    fs.mkdirSync(repoDir, { recursive: true });
+    const rRes = runSync(['sync-repo', '--target', repoDir, '--lang', 'en', '--json']);
+    assert.equal(rRes.status, 0, rRes.stderr);
+    const rData = JSON.parse(rRes.stdout);
+    assert.equal(rData.lang, 'en');
+    assert.equal(rData.budgetWarning, null);
+    assert.match(fs.readFileSync(path.join(repoDir, 'AGENTS.md'), 'utf8'), /AI Software Engineering Kernel/);
+    const syncedC1 = fs.readFileSync(path.join(repoDir, 'specs', 'skills', 'c1-state-invariants.md'), 'utf8');
+    assert.match(syncedC1, /Dual-Layer Invariant Protocol/);
+
+    // Invalid language must fail non-zero
+    const badLang = runSync(['sync-repo', '--target', repoDir, '--lang', 'fr']);
+    assert.notEqual(badLang.status, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

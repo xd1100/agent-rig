@@ -36,6 +36,14 @@ const probes = [
       return code.replace(anchor, `const core = rawCore;`);
     },
   },
+  {
+    name: 'probe-4-regress-en-skills-to-zh',
+    mutate(code) {
+      const anchor = `const specsBase = norm === 'en' ? path.join(REPO_ROOT, 'specs', 'en') : path.join(REPO_ROOT, 'specs');`;
+      if (!code.includes(anchor)) throw new Error('probe-4 anchor missing');
+      return code.replace(anchor, `const specsBase = path.join(REPO_ROOT, 'specs');`);
+    },
+  },
 ];
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-rig-psync-probes-'));

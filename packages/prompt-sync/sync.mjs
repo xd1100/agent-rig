@@ -3,8 +3,8 @@
  * prompt-sync/sync.mjs — Cross-platform 3-layer prompt & skill distributor (zero hardcode, zero Junction).
  *
  * Subcommands:
- *   sync-global --config <cfg.json> [--source <layer0.md>] [--rig-root <dir>] [--dry-run] [--json]
- *   sync-repo   --target <repoDir>  [--source <layer1.md>] [--no-skills] [--dry-run] [--json]
+ *   sync-global --config <cfg.json> [--lang zh|en] [--source <layer0.md>] [--rig-root <dir>] [--dry-run] [--json]
+ *   sync-repo   --target <repoDir>  [--lang zh|en] [--source <layer1.md>] [--no-skills] [--dry-run] [--json]
  *   sync-skill  <skillName> --config <cfg.json> [--dry-run] [--json]
  */
 import fs from 'node:fs';
@@ -13,12 +13,24 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
-const DEFAULT_LAYER0 = path.join(REPO_ROOT, 'specs', 'layer0-global-baseline.md');
-const DEFAULT_LAYER1 = path.join(REPO_ROOT, 'specs', 'layer1-coding-kernel.md');
-const DEFAULT_SKILLS_SPECS = path.join(REPO_ROOT, 'specs', 'skills');
+const SUPPORTED_LANGS = new Set(['zh', 'en']);
 const SKILL_NAME_RE = /^[a-z0-9][a-z0-9_-]{1,60}$/;
 const GLOBAL_BUDGET_BYTES = 2600;
 const KERNEL_BUDGET_BYTES = 6000;
+
+function resolveLangPaths(lang = 'zh') {
+  const norm = String(lang || 'zh').toLowerCase();
+  if (!SUPPORTED_LANGS.has(norm)) {
+    throw new Error(`Unsupported language "${lang}" (allowed: zh, en)`);
+  }
+  const specsBase = norm === 'en' ? path.join(REPO_ROOT, 'specs', 'en') : path.join(REPO_ROOT, 'specs');
+  return {
+    lang: norm,
+    layer0: path.join(specsBase, 'layer0-global-baseline.md'),
+    layer1: path.join(specsBase, 'layer1-coding-kernel.md'),
+    skillsDir: path.join(specsBase, 'skills'),
+  };
+}
 
 function expandHome(p) {
   if (!p) return '';
@@ -43,25 +55,27 @@ function walkFiles(rootDir, rel = '') {
   return out.sort((a, b) => a.rel.localeCompare(b.rel));
 }
 
-export function syncGlobal({ configPath, sourcePath = DEFAULT_LAYER0, dryRun = false, rigRoot = REPO_ROOT }) {
+export function syncGlobal({ configPath, sourcePath = '', lang = 'zh', dryRun = false, rigRoot = REPO_ROOT }) {
+  const paths = resolveLangPaths(lang);
+  const resolvedSource = sourcePath || paths.layer0;
   if (!configPath || !fs.existsSync(configPath)) {
     throw new Error(`Config file not found: ${configPath}`);
   }
-  if (!fs.existsSync(sourcePath)) {
-    throw new Error(`Layer 0 source not found: ${sourcePath}`);
+  if (!fs.existsSync(resolvedSource)) {
+    throw new Error(`Layer 0 source not found: ${resolvedSource}`);
   }
 
   const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
   const baseDir = path.dirname(path.resolve(configPath));
   const resolvedRigRoot = path.resolve(rigRoot).replace(/\\/g, '/');
-  const rawCore = fs.readFileSync(sourcePath, 'utf8').trim();
+  const rawCore = fs.readFileSync(resolvedSource, 'utf8').trim();
   const core = rawCore.replaceAll('<AGENT_RIG_ROOT>', resolvedRigRoot);
   const coreBytes = Buffer.byteLength(core, 'utf8');
   const budgetWarning = coreBytes > GLOBAL_BUDGET_BYTES
     ? `Layer 0 baseline is ${coreBytes} B (exceeds recommended ${GLOBAL_BUDGET_BYTES} B budget)`
     : null;
 
-  const header = `<!-- AUTO-SYNCED BY agent-rig prompt-sync FROM ${path.basename(sourcePath)}. DO NOT EDIT BY HAND. -->`;
+  const header = `<!-- AUTO-SYNCED BY agent-rig prompt-sync FROM ${path.basename(resolvedSource)}. DO NOT EDIT BY HAND. -->`;
   const agents = cfg.agents || {};
   const results = [];
 
@@ -78,21 +92,23 @@ export function syncGlobal({ configPath, sourcePath = DEFAULT_LAYER0, dryRun = f
     results.push({ agent: agentName, target: targetAbs, bytes, written: !dryRun });
   }
 
-  return { mode: 'sync-global', dryRun, rigRoot: resolvedRigRoot, coreBytes, budgetWarning, count: results.length, results };
+  return { mode: 'sync-global', lang: paths.lang, dryRun, rigRoot: resolvedRigRoot, coreBytes, budgetWarning, count: results.length, results };
 }
 
-export function syncRepo({ targetDir, sourcePath = DEFAULT_LAYER1, dryRun = false, syncSkills = true }) {
+export function syncRepo({ targetDir, sourcePath = '', lang = 'zh', dryRun = false, syncSkills = true }) {
+  const paths = resolveLangPaths(lang);
+  const resolvedSource = sourcePath || paths.layer1;
   if (!targetDir) throw new Error('sync-repo requires --target <repoDir>');
-  if (!fs.existsSync(sourcePath)) throw new Error(`Layer 1 source not found: ${sourcePath}`);
+  if (!fs.existsSync(resolvedSource)) throw new Error(`Layer 1 source not found: ${resolvedSource}`);
 
   const repoAbs = path.resolve(targetDir);
   if (!fs.existsSync(repoAbs)) throw new Error(`Target repo directory does not exist: ${repoAbs}`);
 
   const dst = path.join(repoAbs, 'AGENTS.md');
-  const raw = fs.readFileSync(sourcePath, 'utf8').trim();
+  const raw = fs.readFileSync(resolvedSource, 'utf8').trim();
   const content = raw.startsWith('<!-- AUTO-SYNCED')
     ? `${raw}\n`
-    : `<!-- AUTO-SYNCED BY agent-rig prompt-sync FROM ${path.basename(sourcePath)}. DO NOT EDIT BY HAND. -->\n${raw}\n`;
+    : `<!-- AUTO-SYNCED BY agent-rig prompt-sync FROM ${path.basename(resolvedSource)}. DO NOT EDIT BY HAND. -->\n${raw}\n`;
   const bytes = Buffer.byteLength(content, 'utf8');
   const rawBytes = Buffer.byteLength(raw, 'utf8');
   const budgetWarning = rawBytes > KERNEL_BUDGET_BYTES
@@ -107,15 +123,16 @@ export function syncRepo({ targetDir, sourcePath = DEFAULT_LAYER1, dryRun = fals
   }
 
   const syncedSkills = [];
-  if (syncSkills && fs.existsSync(DEFAULT_SKILLS_SPECS)) {
+  const skillsSpecsDir = paths.skillsDir;
+  if (syncSkills && fs.existsSync(skillsSpecsDir)) {
     const skillFiles = fs
-      .readdirSync(DEFAULT_SKILLS_SPECS, { withFileTypes: true })
+      .readdirSync(skillsSpecsDir, { withFileTypes: true })
       .filter((e) => e.isFile() && e.name.endsWith('.md'))
       .map((e) => e.name)
       .sort();
     const dstSkillsDir = path.join(repoAbs, 'specs', 'skills');
     for (const fileName of skillFiles) {
-      const srcFile = path.join(DEFAULT_SKILLS_SPECS, fileName);
+      const srcFile = path.join(skillsSpecsDir, fileName);
       const dstFile = path.join(dstSkillsDir, fileName);
       const expectedSha = sha256File(srcFile);
       if (!dryRun) {
@@ -130,7 +147,7 @@ export function syncRepo({ targetDir, sourcePath = DEFAULT_LAYER1, dryRun = fals
     }
   }
 
-  return { mode: 'sync-repo', dryRun, target: dst, bytes, rawBytes, budgetWarning, sha256: sha, syncedSkills, written: !dryRun };
+  return { mode: 'sync-repo', lang: paths.lang, dryRun, target: dst, bytes, rawBytes, budgetWarning, sha256: sha, syncedSkills, written: !dryRun };
 }
 
 export function syncSkill({ skillName, configPath, dryRun = false }) {
@@ -210,6 +227,7 @@ function parseCli(argv) {
     configPath: '',
     sourcePath: '',
     targetDir: '',
+    lang: 'zh',
     rigRoot: REPO_ROOT,
     syncSkills: true,
     skillName: '',
@@ -221,6 +239,7 @@ function parseCli(argv) {
     if (a === '--config') opts.configPath = rest[++i] || '';
     else if (a === '--source') opts.sourcePath = rest[++i] || '';
     else if (a === '--target') opts.targetDir = rest[++i] || '';
+    else if (a === '--lang') opts.lang = rest[++i] || '';
     else if (a === '--rig-root') opts.rigRoot = rest[++i] || REPO_ROOT;
     else if (a === '--no-skills') opts.syncSkills = false;
     else if (a === '--dry-run') opts.dryRun = true;
@@ -238,14 +257,16 @@ if (isCli) {
     if (opts.sub === 'sync-global') {
       res = syncGlobal({
         configPath: opts.configPath,
-        sourcePath: opts.sourcePath || DEFAULT_LAYER0,
+        sourcePath: opts.sourcePath,
+        lang: opts.lang,
         dryRun: opts.dryRun,
         rigRoot: opts.rigRoot,
       });
     } else if (opts.sub === 'sync-repo') {
       res = syncRepo({
         targetDir: opts.targetDir,
-        sourcePath: opts.sourcePath || DEFAULT_LAYER1,
+        sourcePath: opts.sourcePath,
+        lang: opts.lang,
         dryRun: opts.dryRun,
         syncSkills: opts.syncSkills,
       });

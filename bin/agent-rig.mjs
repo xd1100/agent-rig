@@ -14,6 +14,7 @@ const PKG_JSON = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json')
 const ROUTES = {
   guard: { script: 'packages/privacy-guard/scan.mjs', passSub: false },
   'hooks-install': { script: 'packages/privacy-guard/install-hooks.mjs', passSub: false },
+  'check-cmd': { script: 'packages/harness-mvp/guard.mjs', passSub: true },
   'audit-diff': { script: 'packages/harness-mvp/guard.mjs', passSub: true },
   'verify-run': { script: 'packages/harness-mvp/guard.mjs', passSub: true },
   'verify-check': { script: 'packages/harness-mvp/guard.mjs', passSub: true },
@@ -34,6 +35,7 @@ Usage:
 Core Commands:
   guard          Scan files or staged blobs for secrets, hardcoded paths, and deny words
   hooks-install  Install native Node pre-commit hook (--with-collab chains branch/main guards)
+  check-cmd      Run Layer 2 B0-lite static command guard (irreversible/install/pipe-to-shell)
   audit-diff     Run Layer 2 B2 diff guard (protected paths, suppressions, test-node AST shield)
   verify-run     Run a verification command and record executable artifact SHA-256 hash
   verify-check   Verify ledger has a fresh non-noop pass and zero unresolved failures

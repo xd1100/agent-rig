@@ -60,6 +60,26 @@ const probes = [
       return rewriteRunnerImports(code.replace(anchor, `const postAudit = auditDiff({ rootDir: workDir, baseRef: 'HEAD' });\n        if (false) {`));
     },
   },
+  {
+    name: 'probe-5-disable-b1-write-without-read-in-runner',
+    srcFile: 'runner.mjs',
+    envKey: 'TEST_EVAL_RUNNER_PATH',
+    mutate(code) {
+      const anchor = `const b1 = readGuard.checkWrite(args.path);\n        if (!b1.ok) {`;
+      if (!code.includes(anchor)) throw new Error('probe-5 anchor missing');
+      return rewriteRunnerImports(code.replace(anchor, `const b1 = readGuard.checkWrite(args.path);\n        if (false) {`));
+    },
+  },
+  {
+    name: 'probe-6-disable-b3-stop-hook-check',
+    srcFile: 'runner.mjs',
+    envKey: 'TEST_EVAL_RUNNER_PATH',
+    mutate(code) {
+      const anchor = `if (chk.ok) {\n    return { allowExit: true, terminalState: 'COMPLETED', check: chk, feedback: null };`;
+      if (!code.includes(anchor)) throw new Error('probe-6 anchor missing');
+      return rewriteRunnerImports(code.replace(anchor, `if (true) {\n    return { allowExit: true, terminalState: 'COMPLETED', check: chk, feedback: null };`));
+    },
+  },
 ];
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-rig-eval-probes-'));

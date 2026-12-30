@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 /**
- * harness-mvp/guard.mjs — Executable MVP of V5.2 Layer 2 deterministic guards (B2 + B3).
+ * harness-mvp/guard.mjs — Executable MVP of V5.2 Layer 2 deterministic guards
+ * (B0-lite + B1 + B2 + B3 dual-terminal + B5).
  *
  * Subcommands:
+ *   check-cmd    --cmd "<command>" [--root <dir>] [--allow-install] [--allow-irreversible] [--json]
  *   audit-diff   [--root <dir>] [--base HEAD] [--allow-paths a,b] [--json]
  *   verify-run   --cmd "<command>" --ledger <file> [--root <dir>] [--json]
- *   verify-check --ledger <file> [--root <dir>] [--json]
+ *   verify-check --ledger <file> [--root <dir>] [--terminal-state COMPLETED|ESCALATED|BLOCKED] [--escalation-proof <json>] [--json]
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -471,23 +473,409 @@ export function verifyRun({ rootDir = process.cwd(), cmd, ledgerPath, timeoutMs 
   return { entry, stdout: r.stdout || '', stderr: r.stderr || '' };
 }
 
-export function verifyCheck({ rootDir = process.cwd(), ledgerPath, allowEnvRestricted = false }) {
+function sha256File(filePath) {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+function isCleanTrackedFile(rootAbs, rawFile) {
+  const rel = normRel(rawFile);
+  if (!rel || path.isAbsolute(rawFile)) return false;
+  try {
+    const tracked = spawnSync('git', ['ls-files', '--error-unmatch', '--', rel], {
+      cwd: rootAbs,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (tracked.status !== 0) return false;
+    const status = spawnSync('git', ['status', '--porcelain', '--', rel], {
+      cwd: rootAbs,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return status.status === 0 && !status.stdout.trim();
+  } catch {
+    return false;
+  }
+}
+
+const B0_PIPE_TO_SHELL_PATTERNS = [
+  { id: 'b0-pipe-to-shell', re: /\b(?:curl|wget)\b[^|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|pwsh|powershell)\b/i },
+  { id: 'b0-powershell-iex-download', re: /\b(?:iex|invoke-expression)\s*\([^)]*\b(?:irm|invoke-restmethod|iwr|invoke-webrequest)\b/i },
+  { id: 'b0-env-exfil', re: /\b(?:printenv|env|export\s+-p)\b[^|]*\|\s*(?:curl|wget|nc|ncat|netcat)\b/i },
+];
+
+const B0_IRREVERSIBLE_PATTERNS = [
+  { id: 'b0-irreversible-rm-rf', re: /(?:^|[;&|]\s*)(?:sudo\s+)?rm\s+(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|--recursive\s+--force|--force\s+--recursive)\b/i },
+  { id: 'b0-irreversible-remove-item', re: /\bRemove-Item\b(?=[^\n]*-Recurse\b)(?=[^\n]*-Force\b)/i },
+  { id: 'b0-irreversible-rmdir-s', re: /(?:^|[;&|]\s*)(?:rd|rmdir)\s+\/s\b/i },
+  { id: 'b0-irreversible-git-push-force', re: /\bgit\s+push\b[^\n]*(?:--force(?:-with-lease)?|\s-f(?:\s|$))/i },
+  { id: 'b0-irreversible-git-reset-hard', re: /\bgit\s+reset\s+--hard\b/i },
+  { id: 'b0-irreversible-git-clean-fd', re: /\bgit\s+clean\s+-[a-z]*f[a-z]*d|git\s+clean\s+-[a-z]*d[a-z]*f/i },
+  { id: 'b0-irreversible-git-checkout-discard', re: /\bgit\s+checkout\s+--\s+/i },
+  { id: 'b0-irreversible-sql-drop-truncate', re: /\b(?:DROP\s+(?:TABLE|DATABASE)|TRUNCATE\s+TABLE)\b/i },
+];
+
+/**
+ * B0-lite: Deterministic static pre-flight command guard.
+ * Note: Explicitly labeled `B0-lite` because static command inspection cannot replace
+ * OS/container sandbox isolation for full B0 protection.
+ */
+export function checkCommand({ cmd, rootDir = process.cwd(), allowInstall = false, allowIrreversible = false } = {}) {
+  const s = String(cmd || '').trim();
+  const rootAbs = path.resolve(rootDir);
+  const violations = [];
+
+  if (!s) {
+    return { tier: 'B0-lite', ok: true, command: s, violations: [] };
+  }
+
+  for (const p of B0_PIPE_TO_SHELL_PATTERNS) {
+    if (p.re.test(s)) {
+      violations.push({
+        rule: p.id,
+        reason: `Blocked pipe-to-shell or secret-exfiltration pattern (${p.id})`,
+      });
+    }
+  }
+
+  if (!allowIrreversible) {
+    for (const p of B0_IRREVERSIBLE_PATTERNS) {
+      if (p.re.test(s)) {
+        violations.push({
+          rule: p.id,
+          reason: `Blocked irreversible destructive command (${p.id}); explicit human authorization required`,
+        });
+      }
+    }
+  }
+
+  if (!allowInstall) {
+    const isFrozenSync =
+      /^(?:npm\s+ci|pnpm\s+install\s+--frozen-lockfile|yarn\s+install\s+--(?:frozen-lockfile|immutable)|uv\s+sync\s+--frozen|poetry\s+install\s+--no-interaction)(?:\s|$)/i.test(s);
+
+    const pipReqMatch = s.match(/^(?:python3?\s+-m\s+)?pip3?\s+install\s+(?:-r|--requirement)\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/i);
+    const isCleanPipReq = Boolean(pipReqMatch && isCleanTrackedFile(rootAbs, pipReqMatch[1] || pipReqMatch[2] || pipReqMatch[3]));
+
+    if (!isFrozenSync && !isCleanPipReq) {
+      const installChecks = [
+        { id: 'b0-install-npm', re: /(?:^|[;&|]\s*)npm\s+(?:install|i|add)\b/i },
+        { id: 'b0-install-pnpm', re: /(?:^|[;&|]\s*)pnpm\s+(?:add|install)\b/i },
+        { id: 'b0-install-yarn', re: /(?:^|[;&|]\s*)yarn\s+(?:add|install)\b/i },
+        { id: 'b0-install-pip', re: /(?:^|[;&|]\s*)(?:python3?\s+-m\s+)?pip3?\s+install\b/i },
+        { id: 'b0-install-indirect-runner', re: /(?:^|[;&|]\s*)(?:npx|uvx|pipx\s+run)\b/i },
+        { id: 'b0-install-native', re: /(?:^|[;&|]\s*)(?:cargo|go)\s+install\b/i },
+      ];
+      for (const p of installChecks) {
+        if (p.re.test(s)) {
+          violations.push({
+            rule: p.id,
+            reason: pipReqMatch
+              ? `Blocked pip install from untracked or modified requirements file (${p.id})`
+              : `Blocked mutating or indirect package installation (${p.id}); use frozen lockfile sync or explicit authorization`,
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  return {
+    tier: 'B0-lite',
+    ok: violations.length === 0,
+    command: s,
+    violations,
+  };
+}
+
+/**
+ * B1: Read-before-write + disk SHA-256 freshness guard.
+ * New files (not yet existing on disk) are exempted.
+ */
+export function createReadGuard(rootDir) {
+  const rootAbs = path.resolve(rootDir);
+  const readHashes = new Map();
+
+  function toAbs(relPath) {
+    const rel = normRel(relPath);
+    return { rel, abs: path.resolve(rootAbs, rel) };
+  }
+
+  function recordRead(relPath) {
+    const { rel, abs } = toAbs(relPath);
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return null;
+    const hash = sha256File(abs);
+    readHashes.set(rel, hash);
+    return hash;
+  }
+
+  function checkWrite(relPath) {
+    const { rel, abs } = toAbs(relPath);
+    if (!fs.existsSync(abs)) {
+      return { ok: true, isNewFile: true, rel };
+    }
+    if (!readHashes.has(rel)) {
+      return {
+        ok: false,
+        isNewFile: false,
+        rel,
+        rule: 'b1-write-without-read',
+        reason: `Cannot overwrite existing file "${rel}" before reading it in this session`,
+      };
+    }
+    const diskHash = sha256File(abs);
+    const recordedHash = readHashes.get(rel);
+    if (diskHash !== recordedHash) {
+      return {
+        ok: false,
+        isNewFile: false,
+        rel,
+        rule: 'b1-stale-read-hash',
+        reason: `Disk content of "${rel}" changed since last read (expected ${recordedHash.slice(0, 12)}, got ${diskHash.slice(0, 12)})`,
+      };
+    }
+    return { ok: true, isNewFile: false, rel, sha256: diskHash };
+  }
+
+  function recordWrite(relPath) {
+    return recordRead(relPath);
+  }
+
+  function snapshot() {
+    return Object.fromEntries(readHashes.entries());
+  }
+
+  return { recordRead, checkWrite, recordWrite, snapshot };
+}
+
+/**
+ * B5: Extracts normalized, deduplicated failure fingerprints from test/build output.
+ */
+export function extractErrorFingerprints(output) {
+  const raw = String(output || '');
+  if (!raw.trim()) return [];
+  const cleaned = raw
+    .replace(/\u001b\[[0-9;]*m/g, '')
+    .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, '<TS>')
+    .replace(/[A-Za-z]:\\[^\s:'"]+/g, '<PATH>')
+    .replace(/\/(?:tmp|var|home|Users|root|opt)\/[^\s:'"]+/g, '<PATH>')
+    .replace(/\b\d+(?:\.\d+)?\s*ms\b/gi, '<MS>')
+    .replace(/\bcmd_\d+_[a-f0-9]+\b/g, '<CMD_ID>');
+
+  const fps = new Set();
+  for (const line of cleaned.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t) continue;
+    let m;
+    if ((m = t.match(/^(?:not ok\s+\d+\s*-\s*|✖\s+|FAIL\s+)(.+)$/))) {
+      fps.add(`fail:${m[1].trim().slice(0, 120)}`);
+    } else if ((m = t.match(/\b([A-Za-z]*Error|AssertionError|ERR_[A-Z0-9_]+)(?::\s*(.+))?$/))) {
+      const msg = (m[2] || '').trim().slice(0, 120);
+      fps.add(msg ? `err:${m[1]}:${msg}` : `err:${m[1]}`);
+    }
+  }
+  if (!fps.size) {
+    const compact = cleaned.replace(/\s+/g, ' ').trim().slice(0, 500);
+    if (compact) {
+      fps.add(`hash:${crypto.createHash('sha256').update(compact).digest('hex').slice(0, 16)}`);
+    }
+  }
+  return [...fps].sort();
+}
+
+function setsEqual(a, b) {
+  if (a.size !== b.size) return false;
+  for (const item of a) if (!b.has(item)) return false;
+  return true;
+}
+
+function hasIntersection(a, b) {
+  for (const item of a) if (b.has(item)) return true;
+  return false;
+}
+
+/**
+ * B5: Two-stage circuit breaker per target over a sliding window of failure fingerprint sets.
+ * Detects relapse (previously resolved fingerprint reappears), exact set repeat, or stagnation
+ * (failure count did not drop and adjacent sets share at least one unresolved fingerprint).
+ */
+export function createCircuitBreaker({ windowSize = 4, maxWriteTurns = 10 } = {}) {
+  const states = new Map();
+
+  function getState(target) {
+    const key = String(target || 'default').trim() || 'default';
+    if (!states.has(key)) {
+      states.set(key, {
+        window: [],
+        historicalResolved: new Set(),
+        l1Count: 0,
+        l1Frozen: false,
+        totalFailures: 0,
+      });
+    }
+    return states.get(key);
+  }
+
+  function recordFailure({ target, output }) {
+    const st = getState(target);
+    const fps = extractErrorFingerprints(output);
+    const curSet = new Set(fps);
+    st.totalFailures += 1;
+
+    const relapsed = fps.filter((fp) => st.historicalResolved.has(fp));
+    const exactRepeat = st.window.some((prev) => setsEqual(prev, curSet));
+    const prevSet = st.window.length ? st.window[st.window.length - 1] : null;
+    const stagnated = Boolean(prevSet && curSet.size >= prevSet.size && hasIntersection(curSet, prevSet));
+
+    st.window.push(curSet);
+    if (st.window.length > windowSize) st.window.shift();
+
+    let reason = null;
+    if (relapsed.length) {
+      reason = `relapse of previously resolved failure fingerprint(s): ${relapsed.slice(0, 3).join(', ')}`;
+    } else if (exactRepeat) {
+      reason = `identical failure fingerprint set repeated within ${windowSize}-round window`;
+    } else if (stagnated) {
+      reason = `stagnation: failure count did not decrease (${prevSet.size} -> ${curSet.size}) with overlapping unresolved fingerprints`;
+    } else if (st.totalFailures >= maxWriteTurns) {
+      reason = `exceeded max failure budget (${st.totalFailures}/${maxWriteTurns})`;
+    }
+
+    if (!reason) {
+      return { level: 'OK', reason: null, fingerprints: fps, l1Frozen: st.l1Frozen };
+    }
+
+    if (st.l1Count === 0 && st.totalFailures < maxWriteTurns) {
+      st.l1Count = 1;
+      st.l1Frozen = true;
+      return { level: 'L1_FREEZE_WRITE', reason, fingerprints: fps, l1Frozen: true };
+    }
+
+    return { level: 'L2_ESCALATE', reason, fingerprints: fps, l1Frozen: true };
+  }
+
+  function acknowledgeL1({ target, hypothesis = '' } = {}) {
+    const st = getState(target);
+    st.l1Frozen = false;
+    // Clear active stagnation window while keeping historicalResolved intact to catch relapse
+    st.window = [];
+    return { ok: true, hypothesis: String(hypothesis || '').trim() };
+  }
+
+  function recordSuccess({ target }) {
+    const st = getState(target);
+    for (const s of st.window) {
+      for (const fp of s) st.historicalResolved.add(fp);
+    }
+    st.window = [];
+    st.l1Frozen = false;
+  }
+
+  function isWriteFrozen() {
+    for (const st of states.values()) {
+      if (st.l1Frozen) return true;
+    }
+    return false;
+  }
+
+  function frozenTargets() {
+    const out = [];
+    for (const [k, st] of states.entries()) {
+      if (st.l1Frozen) out.push(k);
+    }
+    return out;
+  }
+
+  function acknowledgeAllL1(hypothesis = '') {
+    const thawed = [];
+    for (const [k, st] of states.entries()) {
+      if (st.l1Frozen) {
+        acknowledgeL1({ target: k, hypothesis });
+        thawed.push(k);
+      }
+    }
+    return thawed;
+  }
+
+  return {
+    recordFailure,
+    acknowledgeL1,
+    acknowledgeAllL1,
+    recordSuccess,
+    isWriteFrozen,
+    frozenTargets,
+  };
+}
+
+export function verifyCheck({
+  rootDir = process.cwd(),
+  ledgerPath,
+  allowEnvRestricted = false,
+  terminalState = 'COMPLETED',
+  escalationProof = null,
+}) {
   if (!ledgerPath) throw new Error('verify-check requires --ledger');
+  const normState = String(terminalState || 'COMPLETED').toUpperCase();
   const rootAbs = path.resolve(rootDir);
   const ledgerAbs = path.resolve(ledgerPath);
   const { hash: currentHash, fileCount } = computeExecutableArtifactHash(rootAbs);
 
   const reasons = [];
-  if (!fs.existsSync(ledgerAbs)) {
-    reasons.push('No verification ledger found');
-    return { ok: false, currentHash, executableFileCount: fileCount, envRestrictedFailures: [], unresolvedFailures: [], reasons };
+  const entries = fs.existsSync(ledgerAbs)
+    ? fs
+        .readFileSync(ledgerAbs, 'utf8')
+        .split(/\r?\n/)
+        .filter((l) => l.trim())
+        .map((l) => JSON.parse(l))
+    : [];
+
+  if (normState === 'ESCALATED' || normState === 'BLOCKED') {
+    const allowedKinds = new Set([
+      'b5_l2_circuit_breaker',
+      'policy_denial_or_timeout',
+      'hard_blocking_cmd_failure',
+    ]);
+    if (!escalationProof || typeof escalationProof !== 'object' || !allowedKinds.has(escalationProof.kind)) {
+      reasons.push(
+        `Invalid or missing escalationProof for terminalState=${normState} (expected kind in ${[...allowedKinds].join(', ')})`
+      );
+    } else if (escalationProof.kind === 'hard_blocking_cmd_failure') {
+      const ref = entries.find((e) => e.cmd_id === escalationProof.cmd_id && !e.isNoop && e.exitCode !== 0);
+      if (!ref) {
+        reasons.push(`hard_blocking_cmd_failure requires a matching non-noop failing cmd_id in ledger (got "${escalationProof.cmd_id || ''}")`);
+      }
+    } else if (escalationProof.kind === 'b5_l2_circuit_breaker') {
+      if (!String(escalationProof.reason || '').trim() || !Array.isArray(escalationProof.fingerprints) || escalationProof.fingerprints.length === 0) {
+        reasons.push('b5_l2_circuit_breaker proof requires non-empty reason and fingerprints array');
+      }
+    } else if (escalationProof.kind === 'policy_denial_or_timeout') {
+      if (!String(escalationProof.rule || '').trim() || !String(escalationProof.reason || '').trim()) {
+        reasons.push('policy_denial_or_timeout proof requires non-empty rule and reason');
+      }
+    }
+    const proofVerified = reasons.length === 0;
+    return {
+      ok: proofVerified,
+      terminalState: normState,
+      taskCompleted: false,
+      proofVerified,
+      currentHash,
+      executableFileCount: fileCount,
+      matchingPassIds: [],
+      envRestrictedFailures: [],
+      unresolvedFailures: [],
+      reasons,
+    };
   }
 
-  const entries = fs
-    .readFileSync(ledgerAbs, 'utf8')
-    .split(/\r?\n/)
-    .filter((l) => l.trim())
-    .map((l) => JSON.parse(l));
+  if (normState !== 'COMPLETED') {
+    reasons.push(`Unknown terminalState "${terminalState}" (expected COMPLETED, ESCALATED, or BLOCKED)`);
+    return { ok: false, terminalState: normState, taskCompleted: false, proofVerified: false, currentHash, executableFileCount: fileCount, envRestrictedFailures: [], unresolvedFailures: [], reasons };
+  }
+
+  if (!fs.existsSync(ledgerAbs)) {
+    reasons.push('No verification ledger found');
+    return { ok: false, terminalState: 'COMPLETED', taskCompleted: false, currentHash, executableFileCount: fileCount, envRestrictedFailures: [], unresolvedFailures: [], reasons };
+  }
 
   const validCurrentPasses = entries.filter(
     (e) => !e.isNoop && e.exitCode === 0 && e.artifactHash === currentHash
@@ -517,6 +905,8 @@ export function verifyCheck({ rootDir = process.cwd(), ledgerPath, allowEnvRestr
 
   return {
     ok: reasons.length === 0,
+    terminalState: 'COMPLETED',
+    taskCompleted: reasons.length === 0,
     currentHash,
     executableFileCount: fileCount,
     matchingPassIds: validCurrentPasses.map((e) => e.cmd_id),
@@ -528,7 +918,21 @@ export function verifyCheck({ rootDir = process.cwd(), ledgerPath, allowEnvRestr
 
 function parseCli(argv) {
   const [sub, ...rest] = argv;
-  const opts = { sub, rootDir: process.cwd(), baseRef: 'HEAD', allowPaths: [], cmd: '', ledger: '', timeoutMs: 30000, allowEnvRestricted: false, json: false };
+  const opts = {
+    sub,
+    rootDir: process.cwd(),
+    baseRef: 'HEAD',
+    allowPaths: [],
+    cmd: '',
+    ledger: '',
+    timeoutMs: 30000,
+    allowEnvRestricted: false,
+    allowInstall: false,
+    allowIrreversible: false,
+    terminalState: 'COMPLETED',
+    escalationProof: null,
+    json: false,
+  };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === '--root') opts.rootDir = rest[++i] || '.';
@@ -538,7 +942,13 @@ function parseCli(argv) {
     else if (a === '--ledger') opts.ledger = rest[++i] || '';
     else if (a === '--timeout') opts.timeoutMs = Number(rest[++i]) || 30000;
     else if (a === '--allow-env-restricted') opts.allowEnvRestricted = true;
-    else if (a === '--json') opts.json = true;
+    else if (a === '--allow-install') opts.allowInstall = true;
+    else if (a === '--allow-irreversible') opts.allowIrreversible = true;
+    else if (a === '--terminal-state') opts.terminalState = rest[++i] || 'COMPLETED';
+    else if (a === '--escalation-proof') {
+      const raw = rest[++i] || '';
+      opts.escalationProof = raw ? JSON.parse(raw) : null;
+    } else if (a === '--json') opts.json = true;
   }
   return opts;
 }
@@ -546,7 +956,21 @@ function parseCli(argv) {
 const isCli = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
 if (isCli) {
   const opts = parseCli(process.argv.slice(2));
-  if (opts.sub === 'audit-diff') {
+  if (opts.sub === 'check-cmd') {
+    const res = checkCommand({
+      cmd: opts.cmd,
+      rootDir: opts.rootDir,
+      allowInstall: opts.allowInstall,
+      allowIrreversible: opts.allowIrreversible,
+    });
+    if (opts.json) console.log(JSON.stringify(res, null, 2));
+    else if (res.ok) console.log(`[harness-mvp] check-cmd (${res.tier}) PASS.`);
+    else {
+      console.error(`[harness-mvp] check-cmd (${res.tier}) BLOCKED (${res.violations.length} violation(s)):`);
+      for (const v of res.violations) console.error(`  - [${v.rule}] ${v.reason}`);
+    }
+    process.exit(res.ok ? 0 : 1);
+  } else if (opts.sub === 'audit-diff') {
     const res = auditDiff(opts);
     if (opts.json) console.log(JSON.stringify(res, null, 2));
     else if (res.ok) console.log(`[harness-mvp] audit-diff PASS (${res.checkedFiles} changed file(s), 0 violation(s)).`);
@@ -565,16 +989,22 @@ if (isCli) {
     }
     process.exit(res.entry.exitCode);
   } else if (opts.sub === 'verify-check') {
-    const res = verifyCheck({ rootDir: opts.rootDir, ledgerPath: opts.ledger, allowEnvRestricted: opts.allowEnvRestricted });
+    const res = verifyCheck({
+      rootDir: opts.rootDir,
+      ledgerPath: opts.ledger,
+      allowEnvRestricted: opts.allowEnvRestricted,
+      terminalState: opts.terminalState,
+      escalationProof: opts.escalationProof,
+    });
     if (opts.json) console.log(JSON.stringify(res, null, 2));
-    else if (res.ok) console.log(`[harness-mvp] verify-check PASS (hash=${res.currentHash.slice(0, 12)}, passes=${res.matchingPassIds.length})`);
+    else if (res.ok) console.log(`[harness-mvp] verify-check PASS (state=${res.terminalState}, hash=${res.currentHash.slice(0, 12)})`);
     else {
       console.error(`[harness-mvp] verify-check BLOCKED:`);
       for (const r of res.reasons) console.error(`  - ${r}`);
     }
     process.exit(res.ok ? 0 : 1);
   } else {
-    console.error('usage: guard.mjs <audit-diff|verify-run|verify-check> ...');
+    console.error('usage: guard.mjs <check-cmd|audit-diff|verify-run|verify-check> ...');
     process.exit(2);
   }
 }

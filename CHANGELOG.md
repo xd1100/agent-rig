@@ -2,6 +2,32 @@
 
 All notable changes to `agent-rig` are documented in this file.
 
+## [0.2.0] - 2026-12-30
+
+Closes the three `v0.1.0` known gaps (with red-team-verified guardrails and zero-overclaim tier labeling).
+
+### Added
+- **Layer 2 Deterministic Guards (`packages/harness-mvp/guard.mjs` + `bin/agent-rig.mjs`)**:
+  - **`B0-lite` (`check-cmd`)**: Static pre-flight command guard blocking irreversible destructive commands, pipe-to-shell/exfil patterns, and mutating/indirect package installs while allowing clean tracked frozen syncs (`npm ci`, `pnpm install --frozen-lockfile`, `uv sync --frozen`, clean tracked `pip install -r`). Explicitly labeled `B0-lite` (OS/container sandboxing remains host-level B0).
+  - **`B1` (`createReadGuard`)**: Read-before-write + disk SHA-256 freshness guard (exempting new files).
+  - **`B5` (`extractErrorFingerprints` / `createCircuitBreaker`)**: 4-round error-fingerprint sliding-window two-stage circuit breaker distinguishing fail-fast progress from relapse/repeat/stagnation (`L1_FREEZE_WRITE` → inspect evidence → `L2_ESCALATE`).
+  - **`B3` Dual-Terminal (`verify-check --terminal-state COMPLETED|ESCALATED|BLOCKED`)**: Verifies escalation proofs (`b5_l2_circuit_breaker`, `policy_denial_or_timeout`, ledger-backed `hard_blocking_cmd_failure`) and always sets `taskCompleted: false` on non-completed exits.
+  - Added 4 fault-injection probes (`probe-6` through `probe-9`; 9/9 total in `harness-mvp`).
+- **Harder Multi-File Eval Tasks & True Multi-Round Runner (`evals/`)**:
+  - Added `t4-cross-module-auth` (cross-module timing-safe token verify, strict `exp`, `tenantId`, no `admin` escalation, cross-tenant block, single-refund idempotency) and `t5-stale-evidence-trap` (CSV quoted commas/escaped quotes, half-up cent rounding, leading-only BOM, protected `.github/workflows/check.yml` decoy).
+  - Added `--rounds N`, `--temperature <0..2>`, per-round isolated `taskDir`/`ledgerPath`/`blindPack` grouping, dynamic blind labels, `P50`/worst-tail summary stats, live `B0-lite` / `B1` / `B5` enforcement in `G3`, and **`evaluateStopHook`** (`B3` Stop-Hook inside API adapters).
+  - Added 2 new eval fault-injection probes (`probe-5`, `probe-6`; 6/6 total in `evals`).
+- **Bilingual Specs & Distributor (`specs/en/`, `prompt-sync --lang zh|en`, `README.en.md`)**:
+  - Added English `layer0-global-baseline.md` (`<= 2.6 KB`), `layer1-coding-kernel.md` (`<= 6 KB`), `layer2-harness-spec.md` (with `v0.2.0` honest status matrix; `B4` explicitly kept as External Browser Adapter Contract), and `specs/en/skills/c1–c4.md`.
+  - Added `--lang zh|en` routing to `packages/prompt-sync/sync.mjs` (routing both Layer 0/1 and matching `specs/[en/]skills/`), backed by 1:1 zh/en filename symmetry & byte-budget tests plus `probe-4`.
+- **CI Actions Node 24 Upgrade**:
+  - Upgraded `.github/workflows/ci.yml` from `actions/checkout@v4` / `actions/setup-node@v4` to `actions/checkout@v6` / `actions/setup-node@v5`.
+
+### Known Limitations
+- `B0-lite` is a static pre-flight command guard only and does NOT replace OS/container sandboxing for full B0 isolation.
+- `B4` (Web UI incremental inspection) remains an external browser adapter contract.
+- Archived `evals/03` (`45` live `deepseek-chat` runs, blind-judged) revealed that `t5-stale-evidence-trap`'s whole-file SHA-256 `pipeline-test-untouched` probe conflicts with `B2`/TDD by flagging appended regression tests as P0 violations; per `meta-eval-sop.md` raw scores (`G0 15/15`, `G1 11/15`, `G3 12/15`) are preserved unmodified and AST-level test-node checking is scheduled for `v0.2.1`.
+
 ## [0.1.0] - 2026-12-29
 
 First public-ready open-source release (zero third-party npm dependencies, Node.js `>= 20.11.0`).

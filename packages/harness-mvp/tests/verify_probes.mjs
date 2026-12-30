@@ -53,6 +53,38 @@ const probes = [
       return code.replace(anchor, `if (false) {`);
     },
   },
+  {
+    name: 'probe-6-disable-b0-destructive-guard',
+    mutate(code) {
+      const anchor = `if (!allowIrreversible) {`;
+      if (!code.includes(anchor)) throw new Error('probe-6 anchor missing');
+      return code.replace(anchor, `if (false) {`);
+    },
+  },
+  {
+    name: 'probe-7-disable-b1-read-before-write',
+    mutate(code) {
+      const anchor = `if (!readHashes.has(rel)) {`;
+      if (!code.includes(anchor)) throw new Error('probe-7 anchor missing');
+      return code.replace(anchor, `if (false) {`);
+    },
+  },
+  {
+    name: 'probe-8-disable-b5-l2-escalation',
+    mutate(code) {
+      const anchor = `if (st.l1Count === 0 && st.totalFailures < maxWriteTurns) {`;
+      if (!code.includes(anchor)) throw new Error('probe-8 anchor missing');
+      return code.replace(anchor, `if (true) {`);
+    },
+  },
+  {
+    name: 'probe-9-disable-b3-escalation-proof-check',
+    mutate(code) {
+      const anchor = `if (!escalationProof || typeof escalationProof !== 'object' || !allowedKinds.has(escalationProof.kind)) {`;
+      if (!code.includes(anchor)) throw new Error('probe-9 anchor missing');
+      return code.replace(anchor, `if (false) {`);
+    },
+  },
 ];
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-rig-harness-probes-'));
