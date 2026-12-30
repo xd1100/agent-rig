@@ -23,6 +23,8 @@ test('cli: --help, --version, and unknown command exit codes', () => {
   assert.match(help.stdout, /Core Commands:/);
   assert.match(help.stdout, /hooks-install/);
   assert.match(help.stdout, /audit-diff/);
+  assert.match(help.stdout, /ui-check/);
+  assert.match(help.stdout, /sandbox-run/);
 
   const ver = runCli(['--version']);
   assert.equal(ver.status, 0);
@@ -53,6 +55,21 @@ test('cli: delegates guard and audit-diff cleanly to underlying packages', () =>
     const okAudit = runCli(['audit-diff', '--root', tmp, '--json']);
     assert.equal(okAudit.status, 0, okAudit.stderr || okAudit.stdout);
     assert.equal(JSON.parse(okAudit.stdout).ok, true);
+
+    // Smoke-test sandbox-run and ui-check routing through bin/agent-rig.mjs
+    const sb = runCli(['sandbox-run', '--root', tmp, '--cmd', 'npm test', '--dry-run', '--json']);
+    assert.equal(sb.status, 0, sb.stderr || sb.stdout);
+    assert.equal(JSON.parse(sb.stdout).tier, 'B0');
+
+    const tracePath = path.join(tmp, 'trace.json');
+    fs.writeFileSync(
+      tracePath,
+      JSON.stringify({ status: 'CAPTURED', screenshot: '/tmp/ok.png', consoleErrors: [], pageErrors: [], networkFailures: [] }),
+      'utf8'
+    );
+    const ui = runCli(['ui-check', '--candidate', tracePath, '--json']);
+    assert.equal(ui.status, 0, ui.stderr || ui.stdout);
+    assert.equal(JSON.parse(ui.stdout).tier, 'B4');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

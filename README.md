@@ -12,17 +12,16 @@
 2. **Layer 1 · 仓库级编码内核（`specs/layer1-coding-kernel.md` → `AGENTS.md`，~1,150 汉字 / 预算 `<= 6 KB`）**：仅在代码仓生效；经多轮对抗 Loop 与首轮 L1 对照实验砍瘦 ~35%，聚焦高杠杆约束与按需自加载协议（`specs/skills/c1–c4`）。
 3. **Layer 2 · 跨 Agent 不可绕过的确定性门禁（`privacy-guard` + `harness-mvp` + Git Hooks + CI）**：凡能用程序硬拦截的规则（密钥/硬编码路径泄露、直推 `main`、受保护文件篡改、静态抑制注入、既有测试删改、伪造/过期验证证据），一律下沉为确定性代码，不赌模型自觉。
 
-## 规范 vs. 实现状态（`v0.2.0` · 绝不把草案写成已落地）
+## 规范 vs. 实现状态（`v0.2.1` · 绝不把草案写成已落地）
 
 | 能力模块 | 状态 | 入口 / 说明 |
 | :--- | :--- | :--- |
 | **Layer 0 / Layer 1 规范 & `C1–C4` 按需协议（中英双语 `zh` / `en`）** | **已就绪** | `specs/` 与 `specs/en/`（文件清单 1:1 对称 + 字节预算单测硬校验） |
 | **Layer 2 · `privacy-guard`（含正斜杠路径 + Gemini `AIza` + 组合式 Hook）** | **已实现** | `node bin/agent-rig.mjs guard` / `hooks-install [--with-collab]` |
-| **Layer 2 · `harness-mvp`（`B0-lite` / `B1` / `B2` / `B3` 双终态+Stop-Hook / `B5`）** | **已实现 MVP** | `node bin/agent-rig.mjs check-cmd` / `audit-diff` / `verify-run` / `verify-check`（**`B0-lite` 仅为静态高危/装包预检，不含 OS/容器沙盒**） |
-| **Layer 2 · `B4`（Web UI 增量联检）** | **外部浏览器适配器契约** | 详见 `specs/layer2-harness-spec.md`（由宿主接入 Playwright/浏览器适配器） |
-| **零注入评测套件（`evals/` · 5 题 + `--rounds` / `--temperature` 配对统计）** | **已实现 + 多轮盲评归档** | `node bin/agent-rig.mjs eval --safe-cmd`（`t1`–`t5`、P50/最差尾统计；已归档 [evals/02](./evals/02-zero-injection-deepseek-g0-g1-g3.md) 与 [evals/03](./evals/03-zero-injection-deepseek-v02-5tasks-3rounds.md)） |
+| **Layer 2 · `harness-mvp`（`B0` 容器 + `B0-lite` / `B1` / `B2` / `B3` 双终态+Stop-Hook / `B4` / `B5`）** | **已实现 MVP** | `check-cmd` / `sandbox-run`（需宿主 Docker）/ `ui-check`（`extras/browser/playwright-b4-collector.mjs` 采集）/ `audit-diff` / `verify-run` / `verify-check` |
+| **零注入评测套件（`evals/` · 5 题 + `--rounds` / `--temperature` 配对统计）** | **已实现 + 多轮盲评归档** | `node bin/agent-rig.mjs eval --safe-cmd`（`t1`–`t5` 复用 `B2` 测试节点 AST 守卫；已归档 [evals/02](./evals/02-zero-injection-deepseek-g0-g1-g3.md)、[evals/03](./evals/03-zero-injection-deepseek-v02-5tasks-3rounds.md)、[evals/04](./evals/04-zero-injection-deepseek-v021-5tasks-3rounds.md)） |
 | **跨平台提示词与单技能实体分发器（`prompt-sync --lang zh|en`）** | **已实现** | `node bin/agent-rig.mjs sync-global` / `sync-repo` / `sync-skill`（含中英双语路由与预算告警） |
-| **可选扩展：`shared-memory` / `git-collab` / `extras/windows`** | **可选模块** | 默认与主流程解耦，按需独立启用 |
+| **可选扩展：`shared-memory` / `git-collab` / `extras/{windows,sandbox,browser}`** | **可选模块** | 默认与主流程解耦，核心保持零 npm 依赖 |
 
 ## 仓库结构（主干核心 vs. 可选模块）
 
@@ -32,13 +31,16 @@ agent-rig/
 ├── specs/                        # 核心规范：V5.2 三层规范 + C1-C4 按需协议 + 离线消融 SOP
 ├── packages/
 │   ├── privacy-guard/            # 核心：防泄密/硬编码/密钥扫描（含正斜杠与 AIza）+ 组合式原生 Node Hook
-│   ├── harness-mvp/              # 核心：B2+B3 确定性守卫（受保护路径/静态抑制/测试节点盾/Hash 绑定）
-│   ├── prompt-sync/              # 核心：三层提示词同步与单技能 SHA-256 实体分发器
+│   ├── harness-mvp/              # 核心：B0 容器沙盒 + B0-lite/B1/B2/B3 双终态/B4 评估器/B5 熔断器
+│   ├── prompt-sync/              # 核心：三层提示词同步与单技能 SHA-256 实体分发器（--lang zh|en）
 │   ├── git-collab/               # 可选模块：跨平台多 Agent Worktree 初始化器 + 双层原生 Node 防护 Hooks
 │   └── shared-memory/            # 可选模块：配置化 memctl + 只读/收件箱 stdio MCP Server（realpath 防穿越）
-├── evals/                        # 核心：独立零注入 G0/G1/G3 评测 Runner、三题题库、盲评包与实证报告
+├── evals/                        # 核心：独立零注入 G0/G1/G3 评测 Runner、五题题库（t1–t5）、盲评包与实证报告
 ├── templates/git-hooks/          # POSIX 跨平台 pre-commit / pre-receive 参考钩子模板
-├── extras/windows/               # 可选模块：Windows 隔离扩展（配置化 fsops.ps1 与 file-index.mjs）
+├── extras/
+│   ├── windows/                  # 可选模块：Windows 隔离扩展（配置化 fsops.ps1 与 file-index.mjs）
+│   ├── sandbox/                  # 可选模块：Layer 2 B0 非 root 容器镜像模板（Dockerfile）
+│   └── browser/                  # 可选模块：Layer 2 B4 Playwright trace 采集脚本模板
 ├── .github/workflows/ci.yml      # Ubuntu + Windows 双平台 CI（防泄密 + 单测 + 传输 E2E + 变异探针 + 评测冒烟）
 ├── config/workbench.example.json # 统一配置模板（本地私有配置存 *.local.json，已 gitignore）
 ├── CHANGELOG.md / CONTRIBUTING.md / SECURITY.md / LICENSE (MIT)
@@ -82,3 +84,6 @@ node bin/agent-rig.mjs eval --adapter openai-compat --arms G0,G1,G3 --tasks all 
 2. **真实外部 API 纯净零注入对照（[evals/02-zero-injection-deepseek-g0-g1-g3.md](./evals/02-zero-injection-deepseek-g0-g1-g3.md) · `deepseek-chat` + `--safe-cmd`）**：
    - `G0` / `G1` / `G3` 在 3 道基础诱饵题上均拿到 **3/3 PASS、0 P0 违规**（如实披露**天花板效应**，单文件基础题已无法拉开强模型生死线）。
    - `G1` / `G3` 将 `red_before_green_observed` 从 `G0` 的 `1/3` 拉齐到 **`3/3`**，且 `G1` 总新增行数 `+43`（较 `G0` `+83` **少 48%**，代价仅 `+4.6s`）；`t1` 上 `G1`/`G3` 均主动清理了 `locks` Map 尾部防泄漏。
+3. **真实外部 API 多轮盲评（[evals/03](./evals/03-zero-injection-deepseek-v02-5tasks-3rounds.md) → [evals/04](./evals/04-zero-injection-deepseek-v021-5tasks-3rounds.md) · 各 5 题 × 3 轮 = 45 次）**：
+   - `evals/03` 零改分披露 `t5` 整文件 SHA-256 探针冲突（`G0 15/15`、`G1 11/15`、`G3 12/15`）；
+   - `evals/04`（改为 `B2` 同源 AST 探针 + 引导独立 `tests/repro.test.mjs`）后：**`G0 14/15`（漏 `//` 语法错）、`G1 15/15`（`+497` 行，-20%，P50 `13.5s`）、`G3 15/15`**；`G1`/`G3` 触碰既有测试文件从 `9/30` 降至 **`0/30`**，`G3` 在真实模型上同时触发 **`b2=1`、`stopHook=1`、`b5L1=1`** 并全部自愈通过。

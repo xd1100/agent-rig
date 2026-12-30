@@ -2,15 +2,15 @@
 
 > 适用对象：Agent 执行引擎 / Sandbox / Git Hook / CI 开发者。核心原则：能由程序确定性拦截的底线一律下沉至此，所有逃生舱仅认**人类只读可信根**（严禁信任 Agent 可写文件或可控工具入参自批），所有 Post-Hook 回滚均锚定**命令前工作区快照 / CoW 层**。启用本层时由宿主框架向 Agent 动态追加 B3 结构化验证提交契约。
 
-### 实现状态（`v0.2.0` · 诚实区分「已落地可执行」与「外部契约」）
+### 实现状态（`v0.2.1` · 诚实区分「已落地可执行」与「外部运行环境依赖」）
 
 | 门禁 | 当前状态 | 对应实现路径 / 说明 |
 | :--- | :--- | :--- |
-| **B0-lite**（高危命令 / 管道执行 / 装包预检） | **已实现 MVP（`B0-lite`）** | `packages/harness-mvp/guard.mjs`（`check-cmd`）；**不含 OS/容器沙盒隔离**，完整 B0 仍需宿主容器/权限边界 |
+| **B0**（容器硬隔离 + `B0-lite` 静态预检） | **已实现 MVP（`B0` + `B0-lite`）** | `packages/harness-mvp/sandbox.mjs`（`sandbox-run`，`--read-only`/`--cap-drop=ALL`/`--network=none`/非 root/密钥剥离；宿主需启动 Docker）+ `extras/sandbox/Dockerfile` + `guard.mjs`（`check-cmd`） |
 | **B1**（Read-before-write + 磁盘 SHA-256 守卫） | **已实现 MVP** | `packages/harness-mvp/guard.mjs`（`createReadGuard`；豁免新建文件，拦截盲改与外部篡改后覆盖） |
-| **B2**（基建路径、静态抑制与既有测试节点结构盾） | **已实现 MVP** | `packages/harness-mvp/guard.mjs`（`audit-diff`；JS/TS 括号平衡 + 块注释/无花括号箭头支持 + 纯文档豁免 + Python 缩进提取） |
+| **B2**（基建路径、静态抑制与既有测试节点结构盾） | **已实现 MVP** | `packages/harness-mvp/guard.mjs`（`audit-diff`；导出 `detectSuspiciousTestMutations` 供评测探针复用） |
 | **B3**（产物 Hash 绑定、双终态与 Stop-Hook） | **已实现 MVP（双终态）** | `packages/harness-mvp/guard.mjs`（`verify-run` / `verify-check --terminal-state COMPLETED|ESCALATED|BLOCKED`）+ `evals/runner.mjs`（`evaluateStopHook`）；`nonzero_blocked` 授权票据留待后续版本 |
-| **B4**（Web UI 增量联检） | **外部浏览器适配器契约** | 宿主需接入浏览器/Playwright 适配器采集截图+控制台+网络三元组，`agent-rig` 本身不内置无头浏览器 |
+| **B4**（Web UI 增量联检） | **已实现确定性评估器 + 采集模板** | `packages/harness-mvp/guard.mjs`（`auditUiTrace` / `ui-check`）+ `extras/browser/playwright-b4-collector.mjs`（核心零依赖，目标前端仓按需装 Playwright 采集） |
 | **B5**（4 轮同错指纹两段熔断器） | **已实现 MVP** | `packages/harness-mvp/guard.mjs`（`extractErrorFingerprints` / `createCircuitBreaker`；区分 fail-fast 推进与停滞/复燃，L1 停写 → L2 升级交人） |
 
 | 门禁 | 纵深层与触发时机 | 确定性判定逻辑 | 拦截与逃生舱 |

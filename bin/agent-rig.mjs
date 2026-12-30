@@ -15,6 +15,8 @@ const ROUTES = {
   guard: { script: 'packages/privacy-guard/scan.mjs', passSub: false },
   'hooks-install': { script: 'packages/privacy-guard/install-hooks.mjs', passSub: false },
   'check-cmd': { script: 'packages/harness-mvp/guard.mjs', passSub: true },
+  'ui-check': { script: 'packages/harness-mvp/guard.mjs', passSub: true },
+  'sandbox-run': { script: 'packages/harness-mvp/sandbox.mjs', passSub: false },
   'audit-diff': { script: 'packages/harness-mvp/guard.mjs', passSub: true },
   'verify-run': { script: 'packages/harness-mvp/guard.mjs', passSub: true },
   'verify-check': { script: 'packages/harness-mvp/guard.mjs', passSub: true },
@@ -36,6 +38,8 @@ Core Commands:
   guard          Scan files or staged blobs for secrets, hardcoded paths, and deny words
   hooks-install  Install native Node pre-commit hook (--with-collab chains branch/main guards)
   check-cmd      Run Layer 2 B0-lite static command guard (irreversible/install/pipe-to-shell)
+  sandbox-run    Run Layer 2 B0 hardened Docker container sandbox (--network=none, read-only root)
+  ui-check       Run Layer 2 B4 deterministic Web UI trace gate (triple, 5xx/404, negative 4xx DOM)
   audit-diff     Run Layer 2 B2 diff guard (protected paths, suppressions, test-node AST shield)
   verify-run     Run a verification command and record executable artifact SHA-256 hash
   verify-check   Verify ledger has a fresh non-noop pass and zero unresolved failures

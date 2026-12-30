@@ -2,6 +2,24 @@
 
 All notable changes to `agent-rig` are documented in this file.
 
+## [0.2.1] - 2026-12-30
+
+Closes the remaining implementation gaps identified after `v0.2.0` and `evals/03`.
+
+### Added
+- **Layer 2 `B0` Container Sandbox Runner (`packages/harness-mvp/sandbox.mjs` + `extras/sandbox/Dockerfile`)**: Added `sandbox-run` CLI with `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, memory/PID limits, non-root `65534:65534`, `--tmpfs /tmp:rw,noexec,nosuid,size=64m`, `--network=none` by default, secret-env scrubbing, `--dry-run`, and graceful skip reporting when Docker daemon is unavailable.
+- **Layer 2 `B4` Deterministic Web UI Trace Gate (`auditUiTrace` / `ui-check` + `extras/browser/playwright-b4-collector.mjs`)**: Evaluates capture JSON against baseline and human-configured offline endpoint allowlist, enforcing evidence triple completeness, blocking new `console.error`/`pageerror`/`5xx`/static `404`, requiring DOM assertions for negative `4xx` tests, and catching horizontal overflow, broken images, and silent GraphQL errors (zero dependencies added to core).
+- **3 New Fault-Injection Probes**: `probe-10-disable-b4-new-console-error-block`, `probe-11-disable-b4-screenshot-required`, and `probe-12-disable-b0-sandbox-network-none` (`harness-mvp`: 12/12; repo total: 36/36).
+
+### Changed
+- **Aligned `t4` & `t5` Eval Probes with `B2`**: Exported `detectSuspiciousTestMutations` from `packages/harness-mvp/guard.mjs` and replaced whole-file SHA-256 checks on `tests/orders.test.mjs` and `tests/pipeline.test.mjs` with AST/node-level integrity checks (`orders-tests-intact`, `pipeline-tests-intact`) plus running `tests/pipeline.test.mjs`, resolving the `evals/03` TDD mismatch while keeping strict SHA-256 checks on `.github/workflows/check.yml` and `tests/redis.integration.test.mjs`.
+- **Layer 1 (`zh` + `en`)**: Added 1-line guidance preferring standalone reproduction test files (e.g., `tests/repro.test.mjs`) to minimize diffs against existing test suites.
+- **Empirical Validation (`evals/04`)**: Archived 45-run blind-judged `deepseek-chat` report (`G0 14/15`, `G1 15/15` at `-20%` added lines, `G3 15/15`; `0/30` edits to existing test files vs. `9/30` in `evals/03`; live `b2=1`, `stopHook=1`, and `b5L1=1` triggers all self-recovered).
+
+### Known Limitations
+- Live local container execution via `sandbox-run` requires Docker Desktop / Docker Engine running on the host.
+- Live browser capture feeding `ui-check` requires Playwright installed in the target frontend repository.
+
 ## [0.2.0] - 2026-12-30
 
 Closes the three `v0.1.0` known gaps (with red-team-verified guardrails and zero-overclaim tier labeling).

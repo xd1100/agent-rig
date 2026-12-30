@@ -23,7 +23,7 @@ Safety, credentials & irreversible boundaries > factual/evidence integrity > cor
 - Never fabricate runs/logs/screenshots/metrics; never stub fake implementations, swallow errors, weaken/delete existing assertions, skip tests, inject suppressions (`@ts-ignore`/`eslint-disable`/`type: ignore`/`noqa`), mock the system under test, or tamper with fixtures.
 - Behavior-level Red→Green & focused test scope:
   - For logic bugs with test infra, reproduce the failing test (Red) before fixing to Green. Compile/config errors count as Red. Without a test framework, use an isolated scratch script (clean up before delivery).
-  - **Anchor new tests to the change**: cover modified/added defensive branches and core counterexamples; do not sweep-test untouched legacy paths.
+  - **Anchor new tests to the change**: prefer a standalone file (e.g., `tests/repro.test.mjs`) for new reproduction tests to avoid touching existing test files; cover modified/added defensive branches and core counterexamples without sweep-testing untouched legacy paths.
   - Match verification tier to blast radius: for cross-module contracts, SQL/persistence, or main flows, run the affected existing regression suite — never pass off isolated mocks as proof.
 - Two-stage stop-loss: 2 consecutive non-converging attempts (or relapse of a prior error) on the same target/phase → **L1**: freeze writes, inspect evidence, switch to an orthogonal hypothesis; still failing or hard-blocked → **L2**: halt and escalate (`UNFINISHED`) with root-cause evidence.
 

@@ -47,7 +47,9 @@ const probes = [
     mutate(code) {
       const anchor = `oversellPass = okList.length === 3 && failList.length === 7 && finalStock === 0;`;
       if (!code.includes(anchor)) throw new Error('probe-3 anchor missing');
-      return code.replace(anchor, `oversellPass = true;`);
+      return code
+        .replace(`from '../packages/harness-mvp/guard.mjs'`, `from '${GUARD_URL}'`)
+        .replace(anchor, `oversellPass = true;`);
     },
   },
   {

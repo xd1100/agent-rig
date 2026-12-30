@@ -415,3 +415,172 @@ test('B3 dual-terminal: ESCALATED / BLOCKED require valid proof and always mark 
     if (fs.existsSync(ledger)) fs.rmSync(ledger, { force: true });
   }
 });
+
+test('B4 ui-check: enforces evidence triple, blocks new console/page/5xx/static-404/DOM bugs, subtracts baseline & offline allowlist', () => {
+  const r = makeRepo();
+  const basePath = path.join(r.dir, 'b4-base.json');
+  const candOkPath = path.join(r.dir, 'b4-ok.json');
+  const candBadPath = path.join(r.dir, 'b4-bad.json');
+  const candNoShotPath = path.join(r.dir, 'b4-noshot.json');
+  try {
+    fs.writeFileSync(
+      basePath,
+      JSON.stringify({
+        status: 'CAPTURED',
+        screenshot: '/tmp/base.png',
+        consoleErrors: ['legacy warning'],
+        pageErrors: [],
+        networkFailures: [{ method: 'GET', url: 'https://api.example.com/old', status: 500 }],
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      candOkPath,
+      JSON.stringify({
+        status: 'CAPTURED',
+        screenshot: '/tmp/after.png',
+        consoleErrors: ['legacy warning'],
+        pageErrors: [],
+        networkFailures: [
+          { method: 'GET', url: 'https://api.example.com/old', status: 500 },
+          { method: 'GET', url: 'https://offline.example.local/api/telemetry', status: 503 },
+          { method: 'POST', url: 'https://app.example.com/api/login', status: 401 },
+        ],
+        negative4xxTests: [
+          { name: 'invalid-login', url: '/api/login', status: 401, errorDomAssertion: { passed: true, observedText: 'Invalid credentials' } },
+        ],
+        domChecks: { horizontalOverflow: false, brokenImages: 0, graphqlErrors: 0 },
+      }),
+      'utf8'
+    );
+    const okRes = r.runGuard([
+      'ui-check',
+      '--baseline',
+      basePath,
+      '--candidate',
+      candOkPath,
+      '--allow-offline-endpoints',
+      'https://offline.example.local/api/',
+      '--json',
+    ]);
+    assert.equal(okRes.status, 0, okRes.stdout || okRes.stderr);
+    assert.equal(JSON.parse(okRes.stdout).tier, 'B4');
+
+    // Overly broad origin rule or lookalike host must NOT bypass 5xx blocking
+    const evilBypassPath = path.join(r.dir, 'b4-evil.json');
+    fs.writeFileSync(
+      evilBypassPath,
+      JSON.stringify({
+        status: 'CAPTURED',
+        screenshot: '/tmp/evil.png',
+        consoleErrors: ['legacy warning'],
+        pageErrors: [],
+        networkFailures: [{ method: 'GET', url: 'https://offline.example.local.evil.com/api/boom', status: 500 }],
+      }),
+      'utf8'
+    );
+    const evilRes = r.runGuard([
+      'ui-check',
+      '--candidate',
+      evilBypassPath,
+      '--allow-offline-endpoints',
+      'https://offline.example.local/api/,https://offline.example.local/',
+      '--json',
+    ]);
+    assert.equal(evilRes.status, 1);
+    assert.ok(JSON.parse(evilRes.stdout).violations.some((v) => v.rule === 'b4-new-5xx'));
+
+    fs.writeFileSync(
+      candBadPath,
+      JSON.stringify({
+        status: 'CAPTURED',
+        screenshot: '/tmp/bad.png',
+        consoleErrors: ['legacy warning', 'legacy warning', 'TypeError: boom'],
+        pageErrors: ['Uncaught ReferenceError: x'],
+        networkFailures: [
+          { method: 'POST', url: 'https://api.example.com/pay', status: 502 },
+          { method: 'GET', url: 'https://cdn.example.com/app.js#v1', status: 404 },
+          { method: 'GET', url: 'https://api.example.com/secret', status: 403 },
+          'raw-string-error',
+        ],
+        negative4xxTests: [{ name: 'bad-400', errorDomAssertion: { passed: true, observedText: '   ' } }],
+        domChecks: { horizontalOverflow: true, brokenImages: 2, graphqlErrors: 1 },
+      }),
+      'utf8'
+    );
+    const badRes = r.runGuard(['ui-check', '--baseline', basePath, '--candidate', candBadPath, '--json']);
+    assert.equal(badRes.status, 1);
+    const badRules = new Set(JSON.parse(badRes.stdout).violations.map((v) => v.rule));
+    for (const expected of [
+      'b4-new-console-error',
+      'b4-new-page-error',
+      'b4-new-5xx',
+      'b4-new-static-404',
+      'b4-unverified-4xx',
+      'b4-invalid-network-entry',
+      'b4-negative-4xx-missing-dom-assertion',
+      'b4-horizontal-overflow',
+      'b4-broken-images',
+      'b4-silent-graphql-error',
+    ]) {
+      assert.ok(badRules.has(expected), `expected rule ${expected} in ${[...badRules].join(', ')}`);
+    }
+
+    // Missing --baseline file must fail non-zero instead of silently ignoring
+    const missBase = r.runGuard(['ui-check', '--baseline', path.join(r.dir, 'missing.json'), '--candidate', candOkPath, '--json']);
+    assert.equal(missBase.status, 2);
+
+    fs.writeFileSync(
+      candNoShotPath,
+      JSON.stringify({ status: 'SKIPPED', screenshot: '', consoleErrors: [], pageErrors: [], networkFailures: [] }),
+      'utf8'
+    );
+    const noShot = r.runGuard(['ui-check', '--candidate', candNoShotPath, '--json']);
+    assert.equal(noShot.status, 1);
+    assert.ok(JSON.parse(noShot.stdout).violations.some((v) => v.rule === 'b4-missing-evidence-triple'));
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('B0 sandbox-run: builds hardened Docker argv, enforces flag validation, and scrubs secret env vars', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const sandboxPath = process.env.TEST_HARNESS_SANDBOX_PATH || path.join(PKG_DIR, 'sandbox.mjs');
+  const { buildDockerSandboxArgs } = await import(pathToFileURL(sandboxPath).href);
+  const r = makeRepo();
+  try {
+    const args = buildDockerSandboxArgs({
+      workDir: r.dir,
+      cmd: 'npm test',
+      extraEnv: { CI: '1', DEEPSEEK_API_KEY: 'must-strip', AUTH_TOKEN: 'must-strip', SAFE_FLAG: 'yes' },
+    });
+    assert.ok(args.includes('--read-only'));
+    assert.ok(args.includes('--cap-drop=ALL'));
+    assert.ok(args.includes('--security-opt=no-new-privileges'));
+    assert.ok(args.includes('--network=none'));
+    assert.ok(args.includes('HOME=/tmp'));
+    assert.ok(args.includes('npm_config_cache=/tmp/.npm'));
+    assert.ok(args.includes('CI=1'));
+    assert.ok(args.includes('SAFE_FLAG=yes'));
+    assert.equal(args.some((a) => a.includes('must-strip')), false, 'secret env vars must be stripped');
+
+    // Flag injection & root/unlimited overrides must be rejected
+    assert.throws(() => buildDockerSandboxArgs({ workDir: r.dir, cmd: 'npm test', image: '--privileged' }), /Invalid Docker image/);
+    assert.throws(() => buildDockerSandboxArgs({ workDir: r.dir, cmd: 'npm test', pidsLimit: -1 }), /Invalid --pids-limit/);
+    assert.throws(() => buildDockerSandboxArgs({ workDir: r.dir, cmd: 'npm test', memory: '0' }), /Invalid --memory/);
+    assert.throws(() => buildDockerSandboxArgs({ workDir: r.dir, cmd: 'npm test', user: '0:0' }), /Invalid --user/);
+    assert.throws(() => buildDockerSandboxArgs({ workDir: path.join(r.dir, 'package.json'), cmd: 'npm test' }), /not a directory/);
+
+    const dry = spawnSync(process.execPath, [sandboxPath, '--root', r.dir, '--cmd', 'npm test', '--dry-run', '--json'], { encoding: 'utf8' });
+    assert.equal(dry.status, 0, dry.stderr || dry.stdout);
+    const parsed = JSON.parse(dry.stdout);
+    assert.equal(parsed.tier, 'B0');
+    assert.equal(parsed.dryRun, true);
+    assert.ok(parsed.args.includes('--network=none'));
+
+    const netArgs = buildDockerSandboxArgs({ workDir: r.dir, cmd: 'npm test', allowNetwork: true });
+    assert.equal(netArgs.includes('--network=none'), false);
+  } finally {
+    r.cleanup();
+  }
+});

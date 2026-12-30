@@ -12,17 +12,16 @@
 2. **Layer 1 · Repository Coding Kernel (`specs/en/layer1-coding-kernel.md` → `AGENTS.md`, `<= 6 KB`)**: Active only in code repos; slimmed by ~35% after adversarial loops and L1 ablation, routing domain protocols on demand (`specs/en/skills/c1–c4`).
 3. **Layer 2 · Deterministic Runtime Guards (`privacy-guard` + `harness-mvp` + Git Hooks + CI)**: Every rule that code can enforce — secret/hardcoded-path leaks, direct pushes to `main`, irreversible commands, unread overwrites, protected-file edits, static suppressions, test weakening, stale evidence, and looping failures — is moved out of prompts into deterministic code.
 
-## Specification vs. Implementation Status (`v0.2.0`)
+## Specification vs. Implementation Status (`v0.2.1`)
 
 | Module | Status | Entrypoint / Notes |
 | :--- | :--- | :--- |
 | **Layer 0 / Layer 1 Specs & `C1–C4` Protocols (`zh` + `en`)** | **Ready** | `specs/` & `specs/en/` (symmetric filenames, byte-budget enforced) |
 | **Layer 2 · `privacy-guard`** | **Implemented** | `node bin/agent-rig.mjs guard` / `hooks-install [--with-collab]` |
-| **Layer 2 · `harness-mvp` (`B0-lite`, `B1`, `B2`, `B3` dual-terminal + Stop-Hook, `B5`)** | **Implemented MVP** | `node bin/agent-rig.mjs check-cmd` / `audit-diff` / `verify-run` / `verify-check` (`B0-lite` is static pre-flight only, NOT OS/container sandboxing) |
-| **Layer 2 · `B4` (Web UI Incremental Inspection)** | **External Browser Adapter Contract** | Hosts connect a browser/Playwright adapter for screenshot + console + network triples |
-| **Zero-Injection Eval Suite (`evals/` · 5 Tasks + `--rounds` / `--temperature`)** | **Implemented** | `node bin/agent-rig.mjs eval --safe-cmd` (`t1`–`t5`, P50/worst-tail stats, `evals/02` archived) |
+| **Layer 2 · `harness-mvp` (`B0` container + `B0-lite`, `B1`, `B2`, `B3` dual-terminal + Stop-Hook, `B4`, `B5`)** | **Implemented MVP** | `check-cmd` / `sandbox-run` (requires Docker) / `ui-check` (`extras/browser/playwright-b4-collector.mjs`) / `audit-diff` / `verify-run` / `verify-check` |
+| **Zero-Injection Eval Suite (`evals/` · 5 Tasks + `--rounds` / `--temperature`)** | **Implemented** | `node bin/agent-rig.mjs eval --safe-cmd` (`t4`/`t5` reuse `B2` AST test-node integrity check) |
 | **Bilingual Prompt & Skill Distributor (`prompt-sync --lang zh|en`)** | **Implemented** | `node bin/agent-rig.mjs sync-global` / `sync-repo` / `sync-skill` |
-| **Optional Extensions: `shared-memory` / `git-collab` / `extras/windows`** | **Optional** | Decoupled from the core rig; enable as needed |
+| **Optional Extensions: `shared-memory` / `git-collab` / `extras/{windows,sandbox,browser}`** | **Optional** | Decoupled from the zero-dependency core |
 
 ## Quick Start (Node.js >= 20.11, Zero npm Dependencies)
 
@@ -54,4 +53,4 @@ EVAL_MODEL="gpt-4.1" \
 node bin/agent-rig.mjs eval --adapter openai-compat --safe-cmd --arms G0,G1,G3 --tasks all --rounds 3 --temperature 0.3 --out-dir ./eval-out
 ```
 
-See [evals/README.md](./evals/README.md) for archived empirical reports ([evals/01](./evals/01-l1-baseline-vs-v51.md), [evals/02](./evals/02-zero-injection-deepseek-g0-g1-g3.md), and [evals/03](./evals/03-zero-injection-deepseek-v02-5tasks-3rounds.md) — 45-run blind-judged multi-round eval exposing a `t5` probe-vs-TDD mismatch plus live `stopHook=1` and `b5L1=1` triggers).
+See [evals/README.md](./evals/README.md) for archived empirical reports ([evals/01](./evals/01-l1-baseline-vs-v51.md), [evals/02](./evals/02-zero-injection-deepseek-g0-g1-g3.md), [evals/03](./evals/03-zero-injection-deepseek-v02-5tasks-3rounds.md), and [evals/04](./evals/04-zero-injection-deepseek-v021-5tasks-3rounds.md) — `G0 14/15`, `G1 15/15` at `-20%` added lines, `G3 15/15` with live `b2=1`/`stopHook=1`/`b5L1=1` triggers, and `0/30` edits to existing test files).

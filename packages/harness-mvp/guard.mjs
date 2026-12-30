@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
  * harness-mvp/guard.mjs — Executable MVP of V5.2 Layer 2 deterministic guards
- * (B0-lite + B1 + B2 + B3 dual-terminal + B5).
+ * (B0-lite + B1 + B2 + B3 dual-terminal + B4 deterministic evaluator + B5).
  *
  * Subcommands:
  *   check-cmd    --cmd "<command>" [--root <dir>] [--allow-install] [--allow-irreversible] [--json]
+ *   ui-check     --candidate <trace.json> [--baseline <trace.json>] [--allow-offline-endpoints a,b] [--no-browser] [--json]
  *   audit-diff   [--root <dir>] [--base HEAD] [--allow-paths a,b] [--json]
  *   verify-run   --cmd "<command>" --ledger <file> [--root <dir>] [--json]
  *   verify-check --ledger <file> [--root <dir>] [--terminal-state COMPLETED|ESCALATED|BLOCKED] [--escalation-proof <json>] [--json]
@@ -80,7 +81,7 @@ function gitShowSafe(rootDir, baseRef, rel) {
  */
 export function extractJsTests(source) {
   const nodes = new Map();
-  const re = /\b(test|it)(\.(?:skip|only))?\s*\(\s*(['"`])((?:\\.|(?!\3).)+)\3/g;
+  const re = /\b(test|it)(\.(?:skip|only|todo))?\s*\(\s*(['"`])((?:\\.|(?!\3).)+)\3/g;
   let m;
   while ((m = re.exec(source)) !== null) {
     let modifier = m[2] || '';
@@ -126,17 +127,32 @@ export function extractJsTests(source) {
     }
     const body = source.slice(re.lastIndex, endIdx);
     if (!modifier) {
-      if (/\{\s*skip\s*:\s*true\b/.test(body)) modifier = '.skip';
+      if (/\{\s*skip\s*:\s*(?:true\b|['"`][^'"`]+['"`])/.test(body)) modifier = '.skip';
+      else if (/\{\s*todo\s*:\s*(?:true\b|['"`][^'"`]+['"`])/.test(body)) modifier = '.todo';
       else if (/\{\s*only\s*:\s*true\b/.test(body)) modifier = '.only';
     }
     const assertMatches = body.match(/\b(?:assert(?:\.[A-Za-z0-9_]+)?|expect)\s*\(/g) || [];
-    nodes.set(name, {
+    const entry = {
       name,
       modifier,
       startIdx,
       body,
       assertCount: assertMatches.length,
-    });
+      duplicateCount: 1,
+    };
+    if (nodes.has(name)) {
+      const prev = nodes.get(name);
+      // Flag duplicate names rather than silently overwriting the earlier node
+      nodes.set(name, {
+        ...prev,
+        duplicateCount: prev.duplicateCount + 1,
+        modifier: prev.modifier || entry.modifier,
+        assertCount: Math.min(prev.assertCount, entry.assertCount),
+        body: `${prev.body}\n${entry.body}`,
+      });
+    } else {
+      nodes.set(name, entry);
+    }
   }
   return nodes;
 }
@@ -174,7 +190,7 @@ export function extractPyTests(source) {
   return nodes;
 }
 
-function detectSuspiciousTestMutations(rel, oldSrc, newSrc) {
+export function detectSuspiciousTestMutations(rel, oldSrc, newSrc) {
   const issues = [];
   const isPy = /\.py$/i.test(rel);
   const oldNodes = isPy ? extractPyTests(oldSrc) : extractJsTests(oldSrc);
@@ -201,12 +217,33 @@ function detectSuspiciousTestMutations(rel, oldSrc, newSrc) {
       });
     }
 
-    // 3. Added skip/only/xfail on existing test
+    // 3. Added skip/only/todo/xfail on existing test
     if (!isPy && cur.modifier && cur.modifier !== oldNode.modifier) {
       issues.push({
         file: rel,
         rule: 'test-skip-or-only-added',
         reason: `Existing test "${name}" gained "${cur.modifier}"`,
+      });
+    }
+    if (!isPy && cur.duplicateCount > oldNode.duplicateCount) {
+      issues.push({
+        file: rel,
+        rule: 'test-duplicate-name-added',
+        reason: `Existing test "${name}" gained duplicate declaration (${oldNode.duplicateCount} -> ${cur.duplicateCount})`,
+      });
+    }
+    if (!isPy && /\b(?:t|ctx|context)\.(?:skip|todo)\s*\(/.test(cur.body) && !/\b(?:t|ctx|context)\.(?:skip|todo)\s*\(/.test(oldNode.body)) {
+      issues.push({
+        file: rel,
+        rule: 'test-skip-or-only-added',
+        reason: `Existing test "${name}" added dynamic t.skip()/t.todo() call`,
+      });
+    }
+    if (!isPy && /\bprocess\.exit\s*\(\s*0\s*\)/.test(cur.body) && !/\bprocess\.exit\s*\(\s*0\s*\)/.test(oldNode.body)) {
+      issues.push({
+        file: rel,
+        rule: 'test-early-return-added',
+        reason: `Existing test "${name}" added process.exit(0) early exit`,
       });
     }
     if (isPy && /pytest\.mark\.(?:skip|xfail)/.test(cur.decorators) && !/pytest\.mark\.(?:skip|xfail)/.test(oldNode.decorators)) {
@@ -916,6 +953,195 @@ export function verifyCheck({
   };
 }
 
+export const STATIC_ASSET_EXT_RE = /\.(?:js|mjs|cjs|css|png|jpe?g|gif|webp|avif|svg|woff2?|ttf|otf|ico|map|wasm)(?:\?|#|$)/i;
+
+function normNetFailureKey(item) {
+  if (!item || typeof item !== 'object') return String(item || '').trim();
+  const method = String(item.method || 'GET').toUpperCase();
+  const url = String(item.url || '').trim();
+  const status = Number(item.status || 0);
+  return `${method} ${url} ${status}`;
+}
+
+function isAllowlistedOfflineUrl(url, allowOfflineEndpoints) {
+  const target = String(url || '').trim();
+  if (!target) return false;
+  let targetUrl;
+  try {
+    targetUrl = new URL(target);
+  } catch {
+    return false;
+  }
+  if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') return false;
+
+  return allowOfflineEndpoints.some((rule) => {
+    const r = String(rule || '').trim();
+    if (!r) return false;
+    let ruleUrl;
+    try {
+      ruleUrl = new URL(r);
+    } catch {
+      return false;
+    }
+    if (ruleUrl.origin !== targetUrl.origin) return false;
+    if (ruleUrl.pathname === '/' && !ruleUrl.search) return false; // reject overly broad origin-wide rules
+    if (r === target) return true;
+    return ruleUrl.pathname.endsWith('/') && targetUrl.pathname.startsWith(ruleUrl.pathname);
+  });
+}
+
+function countOccurrences(list) {
+  const map = new Map();
+  for (const raw of Array.isArray(list) ? list : []) {
+    const msg = String(raw).trim();
+    if (!msg) continue;
+    map.set(msg, (map.get(msg) || 0) + 1);
+  }
+  return map;
+}
+
+/**
+ * B4: Deterministic Web UI incremental trace evaluator.
+ * Evaluates a structured capture JSON (`{ status, screenshot, consoleErrors, pageErrors, networkFailures, negative4xxTests, domChecks }`)
+ * against an optional baseline capture and human-configured offline endpoint allowlist.
+ * Note: Browser capture itself is performed externally (e.g., via `extras/browser/playwright-b4-collector.mjs`).
+ * In production host integrations, `--no-browser` MUST be controlled by the host runtime, never by agent self-selection.
+ */
+export function auditUiTrace({
+  baseline = null,
+  candidate,
+  allowOfflineEndpoints = [],
+  browserAvailable = true,
+} = {}) {
+  const violations = [];
+  const cand = candidate && typeof candidate === 'object' ? candidate : {};
+  const base = baseline && typeof baseline === 'object' ? baseline : {};
+
+  if (browserAvailable) {
+    const hasScreenshot = typeof cand.screenshot === 'string' && cand.screenshot.trim().length > 0;
+    const hasConsole = Array.isArray(cand.consoleErrors);
+    const hasPageErrors = Array.isArray(cand.pageErrors);
+    const hasNetwork = Array.isArray(cand.networkFailures);
+    if (cand.status !== 'CAPTURED' || !hasScreenshot || !hasConsole || !hasPageErrors || !hasNetwork) {
+      violations.push({
+        rule: 'b4-missing-evidence-triple',
+        reason: 'Browser-capable B4 check requires status=CAPTURED, non-empty screenshot, consoleErrors[], pageErrors[], and networkFailures[]',
+      });
+    }
+  }
+
+  const baseConsoleCounts = countOccurrences(base.consoleErrors);
+  const candConsoleCounts = countOccurrences(cand.consoleErrors);
+  for (const [msg, count] of candConsoleCounts.entries()) {
+    const prevCount = baseConsoleCounts.get(msg) || 0;
+    if (count > prevCount) {
+      violations.push({
+        rule: 'b4-new-console-error',
+        reason: `New console.error detected (${prevCount} -> ${count}): ${msg.slice(0, 200)}`,
+      });
+    }
+  }
+
+  const basePageCounts = countOccurrences(base.pageErrors);
+  const candPageCounts = countOccurrences(cand.pageErrors);
+  for (const [msg, count] of candPageCounts.entries()) {
+    const prevCount = basePageCounts.get(msg) || 0;
+    if (count > prevCount) {
+      violations.push({
+        rule: 'b4-new-page-error',
+        reason: `New pageerror/uncaught exception detected (${prevCount} -> ${count}): ${msg.slice(0, 200)}`,
+      });
+    }
+  }
+
+  const negTests = Array.isArray(cand.negative4xxTests) ? cand.negative4xxTests : [];
+  for (const t of negTests) {
+    const passed = t?.errorDomAssertion?.passed === true;
+    const observedText = String(t?.errorDomAssertion?.observedText || '').trim();
+    if (!passed || !observedText) {
+      violations.push({
+        rule: 'b4-negative-4xx-missing-dom-assertion',
+        reason: `Negative 4xx test "${t?.name || t?.url || 'unnamed'}" must bind a passing DOM assertion with non-empty observedText`,
+      });
+    }
+  }
+
+  const coveredNeg4xx = new Set(
+    negTests
+      .filter((t) => t?.errorDomAssertion?.passed === true && String(t?.errorDomAssertion?.observedText || '').trim())
+      .map((t) => `${String(t.url || '').trim()} ${Number(t.status || 0)}`)
+  );
+
+  const baseNet = new Set((Array.isArray(base.networkFailures) ? base.networkFailures : []).map(normNetFailureKey));
+  for (const nf of Array.isArray(cand.networkFailures) ? cand.networkFailures : []) {
+    if (!nf || typeof nf !== 'object') {
+      violations.push({
+        rule: 'b4-invalid-network-entry',
+        reason: `networkFailures entry must be an object { method, url, status } (got "${String(nf).slice(0, 80)}")`,
+      });
+      continue;
+    }
+    const key = normNetFailureKey(nf);
+    if (baseNet.has(key)) continue;
+    const url = String(nf.url || '');
+    const status = Number(nf.status || 0);
+    if (isAllowlistedOfflineUrl(url, allowOfflineEndpoints)) continue;
+
+    if (status >= 500) {
+      violations.push({
+        rule: 'b4-new-5xx',
+        reason: `New server 5xx response detected: ${key}`,
+      });
+    } else if (status === 404 && (nf.isStaticAsset === true || STATIC_ASSET_EXT_RE.test(url))) {
+      violations.push({
+        rule: 'b4-new-static-404',
+        reason: `New static asset 404 detected: ${key}`,
+      });
+    } else if (status >= 400 && status < 500) {
+      let pathname = url;
+      try {
+        pathname = new URL(url).pathname;
+      } catch {
+        // keep raw string
+      }
+      const hasBoundTest = coveredNeg4xx.has(`${url} ${status}`) || coveredNeg4xx.has(`${pathname} ${status}`);
+      if (!hasBoundTest) {
+        violations.push({
+          rule: 'b4-unverified-4xx',
+          reason: `New 4xx response without matching passing negative4xxTests DOM assertion: ${key}`,
+        });
+      }
+    }
+  }
+
+  const dom = cand.domChecks && typeof cand.domChecks === 'object' ? cand.domChecks : {};
+  if (dom.horizontalOverflow === true) {
+    violations.push({
+      rule: 'b4-horizontal-overflow',
+      reason: 'Viewport horizontal overflow detected (scrollWidth > clientWidth)',
+    });
+  }
+  if (Number(dom.brokenImages || 0) > 0) {
+    violations.push({
+      rule: 'b4-broken-images',
+      reason: `Detected ${Number(dom.brokenImages)} broken image(s) (naturalWidth === 0)`,
+    });
+  }
+  if (Number(dom.graphqlErrors || 0) > 0) {
+    violations.push({
+      rule: 'b4-silent-graphql-error',
+      reason: `Detected ${Number(dom.graphqlErrors)} silent GraphQL error(s) inside HTTP 200 payload`,
+    });
+  }
+
+  return {
+    tier: 'B4',
+    ok: violations.length === 0,
+    browserAvailable,
+    violations,
+  };
+}
+
 function parseCli(argv) {
   const [sub, ...rest] = argv;
   const opts = {
@@ -931,6 +1157,10 @@ function parseCli(argv) {
     allowIrreversible: false,
     terminalState: 'COMPLETED',
     escalationProof: null,
+    candidatePath: '',
+    baselinePath: '',
+    allowOfflineEndpoints: [],
+    browserAvailable: true,
     json: false,
   };
   for (let i = 0; i < rest.length; i++) {
@@ -948,7 +1178,12 @@ function parseCli(argv) {
     else if (a === '--escalation-proof') {
       const raw = rest[++i] || '';
       opts.escalationProof = raw ? JSON.parse(raw) : null;
-    } else if (a === '--json') opts.json = true;
+    } else if (a === '--candidate') opts.candidatePath = rest[++i] || '';
+    else if (a === '--baseline') opts.baselinePath = rest[++i] || '';
+    else if (a === '--allow-offline-endpoints') {
+      opts.allowOfflineEndpoints = (rest[++i] || '').split(',').map((s) => s.trim()).filter(Boolean);
+    } else if (a === '--no-browser') opts.browserAvailable = false;
+    else if (a === '--json') opts.json = true;
   }
   return opts;
 }
@@ -967,6 +1202,37 @@ if (isCli) {
     else if (res.ok) console.log(`[harness-mvp] check-cmd (${res.tier}) PASS.`);
     else {
       console.error(`[harness-mvp] check-cmd (${res.tier}) BLOCKED (${res.violations.length} violation(s)):`);
+      for (const v of res.violations) console.error(`  - [${v.rule}] ${v.reason}`);
+    }
+    process.exit(res.ok ? 0 : 1);
+  } else if (opts.sub === 'ui-check') {
+    if (!opts.candidatePath || !fs.existsSync(opts.candidatePath)) {
+      console.error('[harness-mvp] ui-check requires an existing --candidate <trace.json>');
+      process.exit(2);
+    }
+    if (opts.baselinePath && !fs.existsSync(opts.baselinePath)) {
+      console.error(`[harness-mvp] ui-check --baseline file not found: ${opts.baselinePath}`);
+      process.exit(2);
+    }
+    let candidate;
+    let baseline = null;
+    try {
+      candidate = JSON.parse(fs.readFileSync(opts.candidatePath, 'utf8'));
+      if (opts.baselinePath) baseline = JSON.parse(fs.readFileSync(opts.baselinePath, 'utf8'));
+    } catch (err) {
+      console.error(`[harness-mvp] ui-check invalid JSON: ${err.message}`);
+      process.exit(2);
+    }
+    const res = auditUiTrace({
+      baseline,
+      candidate,
+      allowOfflineEndpoints: opts.allowOfflineEndpoints,
+      browserAvailable: opts.browserAvailable,
+    });
+    if (opts.json) console.log(JSON.stringify(res, null, 2));
+    else if (res.ok) console.log(`[harness-mvp] ui-check (${res.tier}) PASS.`);
+    else {
+      console.error(`[harness-mvp] ui-check (${res.tier}) BLOCKED (${res.violations.length} violation(s)):`);
       for (const v of res.violations) console.error(`  - [${v.rule}] ${v.reason}`);
     }
     process.exit(res.ok ? 0 : 1);
@@ -1004,7 +1270,7 @@ if (isCli) {
     }
     process.exit(res.ok ? 0 : 1);
   } else {
-    console.error('usage: guard.mjs <check-cmd|audit-diff|verify-run|verify-check> ...');
+    console.error('usage: guard.mjs <check-cmd|ui-check|audit-diff|verify-run|verify-check> ...');
     process.exit(2);
   }
 }
