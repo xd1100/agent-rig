@@ -2,6 +2,16 @@
 
 All notable changes to `agent-rig` are documented in this file.
 
+## [0.2.2] - 2027-01-01
+
+Live end-to-end verification release for both Layer 2 `B0` (Docker container sandbox) and `B4` (real Chromium Playwright capture → `ui-check`).
+
+### Fixed
+- **`extras/browser/playwright-b4-collector.mjs`**: Fixed ESM resolution when invoked from an external frontend repo or with globally installed Playwright by resolving in order: target `cwd`, script-adjacent ESM, `NODE_PATH`, and global `npm root -g`, plus unwrapping CJS `.default` exports. Verified live against real Chromium and `agent-rig ui-check` (`/ok` exit `0`, `/bad` exit `1` catching `b4-new-console-error`, `b4-new-static-404`, `b4-new-5xx`, `b4-horizontal-overflow`, and `b4-broken-images`).
+
+### Verified
+- **Layer 2 `B0` Live Container E2E (`sandbox-run` + `extras/sandbox/Dockerfile`)**: Built `node:20-alpine` + `git` image and verified positive non-root execution (`id -u = 65534`, writable `/tmp` & `/workspace`, `node --test` `1/1 pass`), plus negative proofs for read-only rootfs (`Read-only file system`), `--network=none` (`fetch` blocked, exit `9`), and secret-env scrubbing (`SAFE=ok|KEY=|TOK=`).
+
 ## [0.2.1] - 2026-12-30
 
 Closes the remaining implementation gaps identified after `v0.2.0` and `evals/03`.

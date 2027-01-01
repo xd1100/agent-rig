@@ -6,7 +6,7 @@
  * consumed by `node bin/agent-rig.mjs ui-check --candidate <trace.json>`.
  *
  * Zero dependencies are added to agent-rig core; install Playwright in your target
- * frontend repository and invoke this script from there:
+ * frontend repository (or globally) and invoke this script from there:
  *   node /path/to/agent-rig/extras/browser/playwright-b4-collector.mjs \
  *     --url http://127.0.0.1:3000 \
  *     --screenshot ./tmp/b4-shot.png \
@@ -14,6 +14,9 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
 
 const STATIC_ASSET_EXT_RE = /\.(?:js|mjs|cjs|css|png|jpe?g|gif|webp|avif|svg|woff2?|ttf|otf|ico|map|wasm)(?:\?|#|$)/i;
 
@@ -41,6 +44,70 @@ function validateHttpUrl(rawUrl) {
   return parsed.href;
 }
 
+function unwrapPlaywright(mod) {
+  if (mod && mod.chromium) return mod;
+  if (mod && mod.default && mod.default.chromium) return mod.default;
+  return null;
+}
+
+async function tryImportFromDir(baseDir) {
+  if (!baseDir || !fs.existsSync(baseDir)) return null;
+  try {
+    const req = createRequire(path.join(baseDir, '__agent_rig_resolve__.cjs'));
+    const resolved = req.resolve('playwright');
+    return unwrapPlaywright(await import(pathToFileURL(resolved).href));
+  } catch {
+    // Fallback to ESM entrypoint directly if package omits main/CJS export
+    const esmEntry = path.join(baseDir, 'playwright', 'index.mjs');
+    if (fs.existsSync(esmEntry)) {
+      return unwrapPlaywright(await import(pathToFileURL(esmEntry).href));
+    }
+    return null;
+  }
+}
+
+async function loadPlaywright() {
+  // 1. Target repo cwd (node_modules/playwright upward from cwd)
+  const fromCwd = await tryImportFromDir(process.cwd());
+  if (fromCwd) return fromCwd;
+
+  // 2. Standard ESM resolution next to this script
+  try {
+    return await import('playwright');
+  } catch {
+    // continue to NODE_PATH and global npm root
+  }
+
+  // 3. Explicit NODE_PATH entries
+  const nodePath = String(process.env.NODE_PATH || '').trim();
+  if (nodePath) {
+    for (const dir of nodePath.split(path.delimiter).map((s) => s.trim()).filter(Boolean)) {
+      const mod = await tryImportFromDir(dir);
+      if (mod) return mod;
+    }
+  }
+
+  // 4. Global `npm root -g`
+  try {
+    const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    const r = spawnSync(npmBin, ['root', '-g'], {
+      encoding: 'utf8',
+      timeout: 5000,
+      shell: process.platform === 'win32',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (r.status === 0) {
+      const globalRoot = String(r.stdout || '').trim();
+      const mod = await tryImportFromDir(globalRoot);
+      if (mod) return mod;
+    }
+  } catch {
+    // fall through to null
+  }
+
+  return null;
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (!opts.url) {
@@ -49,11 +116,9 @@ async function main() {
   }
   const targetUrl = validateHttpUrl(opts.url);
 
-  let playwright;
-  try {
-    playwright = await import('playwright');
-  } catch {
-    console.error('[b4-collector] Playwright is not installed. Run `npm i -D playwright` in your target frontend repo.');
+  const playwright = await loadPlaywright();
+  if (!playwright) {
+    console.error('[b4-collector] Playwright is not installed. Run `npm i -D playwright` in your target frontend repo (or install globally).');
     process.exit(2);
   }
 
